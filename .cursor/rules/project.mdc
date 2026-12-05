@@ -1,0 +1,16 @@
+---
+description: Short rules for the offline backpack designer. Full spec is docs/PROJECT_SPEC.md.
+alwaysApply: true
+---
+
+# Backpack Designer
+
+Full specification: [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md).
+
+- Do one stage at a time. Do not add features from a later stage.
+- Never change the project JSON shape without raising `schemaVersion` and adding a migration. Do not silently rewrite old files.
+- The app stays offline. No network calls, analytics, accounts, or auto-update.
+- UI text is English. Factory documents are Russian. Units are centimeters and liters.
+- Keep the product model separate from any future body model. Do not put body measurements in the product or in the file unless the user opts in.
+- Pin dependency versions in package.json. No third-party logos or trademarks.
+- Code and code comments are in English.
