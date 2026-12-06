@@ -1,22 +1,38 @@
-import { Html, OrbitControls } from '@react-three/drei'
-import { Canvas, useThree, type ThreeEvent } from '@react-three/fiber'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { DoubleSide, Euler, ExtrudeGeometry, Matrix4, Plane, Raycaster, Shape, Vector2, Vector3 } from 'three'
+import { Edges, Html, OrbitControls, RoundedBox } from '@react-three/drei'
+import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  Euler,
+  Matrix4,
+  Object3D,
+  Plane,
+  Quaternion,
+  Raycaster,
+  Vector2,
+  Vector3,
+  type Group,
+  type InstancedMesh,
+} from 'three'
 import {
   clampHandleCm,
   contourSizeCm,
   type ElementKind,
-  type Panel,
+  type ElementPatch,
   type ProductElement,
   type ProjectFile,
 } from '../../../shared/project'
+import { ClosureMesh } from './closureMesh'
+import { fabricTexture } from './fabric'
+import { VolumePiece } from './volumeHardware'
 
 type Axis = 'x' | 'y' | 'z'
+type HandleName = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw' | 'depth' | 'rotate'
 
-type SceneProps = {
+export type SceneProps = {
   project: ProjectFile
   theme: 'light' | 'dark'
-  frontOpen: boolean
+  insideView: boolean
+  preview: boolean
   placeKind: ElementKind | null
   selectedId: string | null
   onWidth: (cm: number) => void
@@ -25,7 +41,8 @@ type SceneProps = {
   onDragChange: (dragging: boolean) => void
   onPlace: (panelId: string, xCm: number, yCm: number) => void
   onSelect: (id: string | null) => void
-  onMove: (id: string, xCm: number, yCm: number) => void
+  onTransform: (id: string, patch: ElementPatch) => void
+  onContextMenu: (id: string, clientX: number, clientY: number) => void
 }
 
 const AXIS: Record<Axis, Vector3> = {
@@ -33,6 +50,9 @@ const AXIS: Record<Axis, Vector3> = {
   y: new Vector3(0, 1, 0),
   z: new Vector3(0, 0, 1),
 }
+
+const CUTAWAY = new Set(['front', 'top', 'right'])
+const dummy = new Object3D()
 
 function arrowRotation(axis: Axis): [number, number, number] {
   if (axis === 'x') return [0, 0, -Math.PI / 2]
@@ -82,8 +102,6 @@ function AxisHandle({ axis, label, color, position, sizeCm, onChange, onDragChan
       const point = raycaster.current.ray.intersectPlane(plane.current, hit.current)
       if (!point) return
       const delta = point[axis] - startPoint.current[axis]
-      // Width and depth grow both ways from the center, so the face moves half as far as the size.
-      // Height is measured from the floor, so the top face moves by the full size change.
       onChangeRef.current(clampHandleCm(startSize.current + delta * growth))
     }
     const onUp = () => {
@@ -139,99 +157,53 @@ function AxisHandle({ axis, label, color, position, sizeCm, onChange, onDragChan
   )
 }
 
-function ContourMesh({
-  panel,
-  color,
-  position,
-  rotation,
-  scale,
-}: {
-  panel: Panel
-  color: string
-  position: [number, number, number]
-  rotation?: [number, number, number]
-  scale?: [number, number, number]
-}) {
-  const geometry = useMemo(() => {
-    const [first, ...rest] = panel.contourCm
-    const shape = new Shape()
-    shape.moveTo(first.xCm, first.yCm)
-    for (const point of rest) shape.lineTo(point.xCm, point.yCm)
-    shape.closePath()
-    const depth = Math.max(panel.shape?.paddingCm ?? panel.thicknessCm, 0.05)
-    return new ExtrudeGeometry(shape, { depth, bevelEnabled: false, curveSegments: 1 })
-  }, [panel])
-
-  useEffect(() => () => geometry.dispose(), [geometry])
+function Stitches({ width, height, z }: { width: number; height: number; z: number }) {
+  const count = Math.max(12, Math.min(160, Math.round((2 * (width + height)) / 0.8)))
+  const ref = useRef<InstancedMesh>(null)
+  useLayoutEffect(() => {
+    const mesh = ref.current
+    if (!mesh) return
+    const perimeter = 2 * (width + height)
+    const insetX = width / 2 - 0.45
+    const insetY = height / 2 - 0.45
+    for (let index = 0; index < count; index += 1) {
+      let distance = (index / count) * perimeter
+      let x = -insetX
+      let y = -insetY
+      let spin = 0
+      const spanX = insetX * 2
+      const spanY = insetY * 2
+      if (distance < spanX) {
+        x += distance
+      } else if (distance < spanX + spanY) {
+        x = insetX
+        y += distance - spanX
+        spin = Math.PI / 2
+      } else if (distance < spanX * 2 + spanY) {
+        distance -= spanX + spanY
+        x = insetX - distance
+        y = insetY
+      } else {
+        distance -= spanX * 2 + spanY
+        x = -insetX
+        y = insetY - distance
+        spin = Math.PI / 2
+      }
+      dummy.position.set(x, y, z)
+      dummy.rotation.set(Math.PI / 2, 0, spin)
+      dummy.scale.set(1, 1, 1)
+      dummy.updateMatrix()
+      mesh.setMatrixAt(index, dummy.matrix)
+    }
+    mesh.instanceMatrix.needsUpdate = true
+  }, [count, height, width, z])
 
   return (
-    <mesh geometry={geometry} position={position} rotation={rotation} scale={scale} raycast={() => null}>
-      <meshStandardMaterial color={color} roughness={0.78} side={DoubleSide} />
-    </mesh>
+    <instancedMesh ref={ref} args={[undefined, undefined, count]} raycast={() => null}>
+      <cylinderGeometry args={[0.055, 0.055, 0.32, 5]} />
+      <meshStandardMaterial color="#3a332c" roughness={0.62} />
+    </instancedMesh>
   )
-}
-
-function Hardware({ project }: { project: ProjectFile }) {
-  const { widthCm, heightCm, depthCm, panels } = project.product
-  const pieces = panels.filter((panel) => panel.kind === 'strap' || panel.kind === 'handle')
-  return (
-    <>
-      {pieces.map((panel) => {
-        const placed = placeHardware(panel, widthCm, heightCm, depthCm)
-        return (
-          <ContourMesh
-            key={panel.id}
-            panel={panel}
-            color={panel.kind === 'handle' ? '#c47a3a' : '#5c5146'}
-            position={placed.position}
-            rotation={placed.rotation}
-            scale={placed.scale}
-          />
-        )
-      })}
-    </>
-  )
-}
-
-function placeHardware(
-  panel: Panel,
-  widthCm: number,
-  heightCm: number,
-  depthCm: number,
-): { position: [number, number, number]; rotation?: [number, number, number]; scale?: [number, number, number] } {
-  const size = contourSizeCm(panel.contourCm)
-  const pad = panel.shape?.paddingCm ?? 0.2
-  const top = heightCm / 2
-
-  if (panel.kind === 'handle') {
-    const span = size.widthCm
-    let x = -span / 2
-    if (panel.id === 'handle-left') x = -widthCm * 0.28 - span / 2
-    if (panel.id === 'handle-right') x = widthCm * 0.28 - span / 2
-    return { position: [x, top, -span * 0.08] }
-  }
-
-  if (panel.id === 'strap-sternum') {
-    return {
-      position: [widthCm * 0.06, top * 0.35, depthCm / 2],
-      rotation: [0, 0, Math.PI / 2],
-    }
-  }
-
-  if (panel.id === 'strap-shoulder') {
-    return {
-      position: [-widthCm / 2 - pad - 0.2, top - size.heightCm, size.widthCm / 2],
-      rotation: [0, Math.PI / 2, 0],
-    }
-  }
-
-  if (panel.id === 'strap-right') {
-    return {
-      position: [widthCm * 0.12 + size.widthCm, top - 1 - size.heightCm, -depthCm / 2 - pad],
-      scale: [-1, 1, 1],
-    }
-  }
-  return { position: [-widthCm * 0.12 - size.widthCm, top - 1 - size.heightCm, -depthCm / 2 - pad] }
 }
 
 type FaceId = 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom'
@@ -245,7 +217,7 @@ type FaceSpec = {
   height: number
 }
 
-const ELEMENT_COLOR: Record<ElementKind, string> = {
+const POCKET_COLOR: Record<ElementKind, string> = {
   'patch-pocket': '#3d6fbf',
   'internal-pocket': '#2f7d4a',
   'zippered-pocket': '#5b8fd6',
@@ -257,6 +229,8 @@ const ELEMENT_COLOR: Record<ElementKind, string> = {
   'laptop-sleeve': '#2f4a6f',
   'cable-elastics': '#3d8f62',
   'key-tab': '#c47a3a',
+  compartment: '#3f6f62',
+  divider: '#d7d1c6',
 }
 
 function faceSpecs(widthCm: number, heightCm: number, depthCm: number): FaceSpec[] {
@@ -277,58 +251,239 @@ function worldToFace(point: Vector3, face: FaceSpec, boxHeightCm: number): Vecto
   )
 }
 
-function ProductFaces({
-  project,
-  frontOpen,
-  placeKind,
-  selectedId,
-  onDragChange,
-  onPlace,
-  onSelect,
-  onMove,
-}: Omit<SceneProps, 'theme' | 'onWidth' | 'onHeight' | 'onDepth'>) {
-  const { widthCm, heightCm, depthCm } = project.product
-  const specs = faceSpecs(widthCm, heightCm, depthCm)
+function panelPoint(point: Vector3, face: FaceSpec, boxHeightCm: number): { x: number; y: number } {
+  const local = worldToFace(point, face, boxHeightCm)
+  return { x: local.x + face.width / 2, y: local.y + face.height / 2 }
+}
+
+function signX(name: HandleName): number {
+  if (name === 'e' || name === 'ne' || name === 'se') return 1
+  if (name === 'w' || name === 'nw' || name === 'sw') return -1
+  return 0
+}
+
+function signY(name: HandleName): number {
+  if (name === 'n' || name === 'ne' || name === 'nw') return 1
+  if (name === 's' || name === 'se' || name === 'sw') return -1
+  return 0
+}
+
+function HangBag({ preview, width, hang }: { preview: boolean; width: number; hang: number }) {
+  const ref = useRef<Group>(null)
+  const rest = useMemo(() => new Vector3(0, -hang, 1.5), [hang])
+  const live = useRef(new Vector3())
+  const prior = useRef(new Vector3())
+  const lastCam = useRef(new Vector3())
+  const ready = useRef(false)
+  const impulse = useRef(new Vector3())
+  const velocity = useRef(new Vector3())
+  const spring = useRef(new Vector3())
+  const parentQuat = useRef(new Quaternion())
+  const { camera } = useThree()
+
+  useLayoutEffect(() => {
+    live.current.copy(rest)
+    prior.current.copy(rest)
+  }, [rest])
+
+  useFrame((_, delta) => {
+    const node = ref.current
+    if (!node) return
+    if (!preview) {
+      node.position.copy(rest)
+      live.current.copy(rest)
+      prior.current.copy(rest)
+      ready.current = false
+      return
+    }
+    const dt = Math.min(delta, 0.032)
+    if (!ready.current) {
+      lastCam.current.copy(camera.position)
+      live.current.copy(rest)
+      prior.current.copy(rest)
+      ready.current = true
+    }
+    impulse.current.copy(camera.position).sub(lastCam.current)
+    lastCam.current.copy(camera.position)
+    if (node.parent) {
+      node.parent.getWorldQuaternion(parentQuat.current)
+      impulse.current.applyQuaternion(parentQuat.current.invert())
+    }
+    const pos = live.current
+    velocity.current.copy(pos).sub(prior.current).multiplyScalar(0.8)
+    prior.current.copy(pos)
+    pos.add(velocity.current)
+    spring.current.copy(rest).sub(pos).multiplyScalar(7 * dt)
+    pos.add(spring.current)
+    pos.addScaledVector(impulse.current, -0.5)
+    pos.y -= 16 * dt
+    if (pos.distanceTo(rest) > 5) pos.lerp(rest, 0.4)
+    node.position.copy(pos)
+  })
+
   return (
-    <>
-      {specs.map((face) => (
-        <group key={face.id} position={face.position} rotation={face.rotation}>
-          {frontOpen && face.id === 'front' ? null : (
-            <mesh
-              onPointerDown={(event) => {
-                event.stopPropagation()
-                onDragChange(true)
-                const stop = () => {
-                  onDragChange(false)
-                  window.removeEventListener('pointerup', stop)
-                }
-                window.addEventListener('pointerup', stop)
-                const local = worldToFace(event.point, face, heightCm)
-                if (placeKind) onPlace(face.panelId, local.x + face.width / 2, local.y + face.height / 2)
-                else onSelect(null)
-              }}
-            >
-              <boxGeometry args={[face.width, face.height, 0.35]} />
-              <meshStandardMaterial color="#c4b49a" roughness={0.72} />
-            </mesh>
-          )}
-          {(project.product.elements ?? [])
-            .filter((element) => element.panelId === face.panelId)
-            .map((element) => (
-              <ElementMesh
-                key={element.id}
-                element={element}
-                face={face}
-                boxHeightCm={heightCm}
-                selected={element.id === selectedId}
-                onDragChange={onDragChange}
-                onSelect={onSelect}
-                onMove={onMove}
-              />
-            ))}
-        </group>
+    <group ref={ref} position={rest}>
+      <mesh castShadow position={[0, -2.4, 0]}>
+        <boxGeometry args={[Math.max(width, 5), 5.2, 3.3]} />
+        <meshStandardMaterial color="#8d6a3a" roughness={0.76} map={fabricTexture('weave')} />
+      </mesh>
+      <mesh position={[0, 0.6, 0]}>
+        <cylinderGeometry args={[0.1, 0.1, 1.6, 6]} />
+        <meshStandardMaterial color="#c4564a" roughness={0.5} />
+      </mesh>
+      <mesh position={[0, -4.6, 1.7]} rotation={[Math.PI / 2, 0, 0]}>
+        <torusGeometry args={[0.34, 0.08, 8, 14]} />
+        <meshStandardMaterial color="#c8c8c8" metalness={0.7} roughness={0.25} />
+      </mesh>
+    </group>
+  )
+}
+
+function TransformHandles({
+  element,
+  face,
+  boxHeightCm,
+  outward,
+  onDragChange,
+  onTransform,
+}: {
+  element: ProductElement
+  face: FaceSpec
+  boxHeightCm: number
+  outward: number
+  onDragChange: (dragging: boolean) => void
+  onTransform: (id: string, patch: ElementPatch) => void
+}) {
+  const { camera, gl } = useThree()
+  const drag = useRef<HandleName | null>(null)
+  const plane = useRef(new Plane())
+  const raycaster = useRef(new Raycaster())
+  const pointer = useRef(new Vector2())
+  const hit = useRef(new Vector3())
+  const start = useRef({ x: 0, y: 0, width: 1, height: 1, depth: 1, rotation: 0, angle: 0, point: new Vector3() })
+  const outwardAxis = useRef(new Vector3())
+  const onTransformRef = useRef(onTransform)
+  const onDragRef = useRef(onDragChange)
+  onTransformRef.current = onTransform
+  onDragRef.current = onDragChange
+
+  useEffect(() => {
+    const elementNode = gl.domElement
+    const onMove = (event: PointerEvent) => {
+      if (!drag.current) return
+      const rect = elementNode.getBoundingClientRect()
+      pointer.current.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
+      pointer.current.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
+      raycaster.current.setFromCamera(pointer.current, camera)
+      const point = raycaster.current.ray.intersectPlane(plane.current, hit.current)
+      if (!point) return
+      const snapshot = start.current
+      if (drag.current === 'depth') {
+        const delta = point.clone().sub(snapshot.point).dot(outwardAxis.current)
+        onTransformRef.current(element.id, { depthCm: snapshot.depth + delta * outward })
+        return
+      }
+      const panel = panelPoint(point, face, boxHeightCm)
+      if (drag.current === 'rotate') {
+        const centerX = snapshot.x + snapshot.width / 2
+        const centerY = snapshot.y + snapshot.height / 2
+        const angle = Math.atan2(panel.y - centerY, panel.x - centerX)
+        const turn = ((angle - snapshot.angle) * 180) / Math.PI
+        onTransformRef.current(element.id, { rotationDeg: snapshot.rotation + turn })
+        return
+      }
+      const radians = (snapshot.rotation * Math.PI) / 180
+      const axisX = { x: Math.cos(radians), y: Math.sin(radians) }
+      const axisY = { x: -Math.sin(radians), y: Math.cos(radians) }
+      const sx = signX(drag.current)
+      const sy = signY(drag.current)
+      const anchor = {
+        x: snapshot.x + snapshot.width / 2 - axisX.x * sx * (snapshot.width / 2) - axisY.x * sy * (snapshot.height / 2),
+        y: snapshot.y + snapshot.height / 2 - axisX.y * sx * (snapshot.width / 2) - axisY.y * sy * (snapshot.height / 2),
+      }
+      const alongX = (panel.x - anchor.x) * axisX.x + (panel.y - anchor.y) * axisX.y
+      const alongY = (panel.x - anchor.x) * axisY.x + (panel.y - anchor.y) * axisY.y
+      const width = sx === 0 ? snapshot.width : Math.max(0.5, Math.abs(alongX))
+      const height = sy === 0 ? snapshot.height : Math.max(0.5, Math.abs(alongY))
+      const center = {
+        x: anchor.x + axisX.x * sx * (width / 2) + axisY.x * sy * (height / 2),
+        y: anchor.y + axisX.y * sx * (width / 2) + axisY.y * sy * (height / 2),
+      }
+      onTransformRef.current(element.id, { xCm: center.x - width / 2, yCm: center.y - height / 2, widthCm: width, heightCm: height })
+    }
+    const onUp = () => {
+      if (!drag.current) return
+      drag.current = null
+      onDragRef.current(false)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    return () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+    }
+  }, [boxHeightCm, camera, element.id, face, gl, outward])
+
+  const begin = (name: HandleName) => (event: ThreeEvent<PointerEvent>) => {
+    event.stopPropagation()
+    if (event.button !== 0) return
+    const panel = panelPoint(event.point, face, boxHeightCm)
+    start.current = {
+      x: element.xCm,
+      y: element.yCm,
+      width: element.widthCm,
+      height: element.heightCm,
+      depth: element.depthCm,
+      rotation: element.rotationDeg,
+      angle: Math.atan2(panel.y - (element.yCm + element.heightCm / 2), panel.x - (element.xCm + element.widthCm / 2)),
+      point: event.point.clone(),
+    }
+    if (name === 'depth') {
+      const axis = new Vector3(0, 0, 1).applyEuler(new Euler(...face.rotation))
+      outwardAxis.current.copy(axis)
+      const view = new Vector3()
+      camera.getWorldDirection(view)
+      const along = axis.clone().multiplyScalar(view.dot(axis))
+      const normal = view.sub(along)
+      if (normal.lengthSq() < 1e-6) normal.set(1, 0, 0)
+      plane.current.setFromNormalAndCoplanarPoint(normal.normalize(), event.point)
+    } else {
+      const normal = new Vector3(0, 0, 1).applyEuler(new Euler(...face.rotation))
+      plane.current.setFromNormalAndCoplanarPoint(normal, event.point)
+    }
+    drag.current = name
+    onDragChange(true)
+  }
+
+  const z = outward * (element.depthCm / 2)
+  const knobs: { name: HandleName; position: [number, number, number] }[] = [
+    { name: 'nw', position: [-element.widthCm / 2, element.heightCm / 2, z] },
+    { name: 'ne', position: [element.widthCm / 2, element.heightCm / 2, z] },
+    { name: 'sw', position: [-element.widthCm / 2, -element.heightCm / 2, z] },
+    { name: 'se', position: [element.widthCm / 2, -element.heightCm / 2, z] },
+    { name: 'n', position: [0, element.heightCm / 2, z] },
+    { name: 's', position: [0, -element.heightCm / 2, z] },
+    { name: 'w', position: [-element.widthCm / 2, 0, z] },
+    { name: 'e', position: [element.widthCm / 2, 0, z] },
+  ]
+
+  return (
+    <group>
+      {knobs.map((knob) => (
+        <mesh key={knob.name} position={knob.position} onPointerDown={begin(knob.name)}>
+          <sphereGeometry args={[0.72, 12, 12]} />
+          <meshStandardMaterial color="#e2a122" emissive="#5a3d08" roughness={0.4} />
+        </mesh>
       ))}
-    </>
+      <mesh position={[element.widthCm / 2 + 1.6, element.heightCm / 2 + 1.6, z]} rotation={[Math.PI / 2, 0, 0]} onPointerDown={begin('rotate')}>
+        <torusGeometry args={[0.85, 0.16, 8, 18]} />
+        <meshStandardMaterial color="#6aa7d8" emissive="#16344a" roughness={0.35} />
+      </mesh>
+      <mesh position={[0, 0, outward * (element.depthCm / 2 + 1.7)]} rotation={[Math.PI / 2, 0, 0]} onPointerDown={begin('depth')}>
+        <coneGeometry args={[0.55, 1.3, 12]} />
+        <meshStandardMaterial color="#d36b4f" roughness={0.4} />
+      </mesh>
+    </group>
   )
 }
 
@@ -337,17 +492,25 @@ function ElementMesh({
   face,
   boxHeightCm,
   selected,
+  hovered,
+  preview,
   onDragChange,
   onSelect,
-  onMove,
+  onTransform,
+  onHover,
+  onContextMenu,
 }: {
   element: ProductElement
   face: FaceSpec
   boxHeightCm: number
   selected: boolean
+  hovered: boolean
+  preview: boolean
   onDragChange: (dragging: boolean) => void
   onSelect: (id: string) => void
-  onMove: (id: string, xCm: number, yCm: number) => void
+  onTransform: (id: string, patch: ElementPatch) => void
+  onHover: (id: string | null) => void
+  onContextMenu: (id: string, clientX: number, clientY: number) => void
 }) {
   const { camera, gl } = useThree()
   const dragging = useRef(false)
@@ -356,10 +519,11 @@ function ElementMesh({
   const raycaster = useRef(new Raycaster())
   const pointer = useRef(new Vector2())
   const hit = useRef(new Vector3())
-  const onMoveRef = useRef(onMove)
+  const onTransformRef = useRef(onTransform)
   const onDragRef = useRef(onDragChange)
-  onMoveRef.current = onMove
+  onTransformRef.current = onTransform
   onDragRef.current = onDragChange
+  const outward = element.placement === 'inside' ? -1 : 1
 
   useEffect(() => {
     const elementNode = gl.domElement
@@ -371,8 +535,8 @@ function ElementMesh({
       raycaster.current.setFromCamera(pointer.current, camera)
       const point = raycaster.current.ray.intersectPlane(plane.current, hit.current)
       if (!point) return
-      const local = worldToFace(point, face, boxHeightCm)
-      onMoveRef.current(element.id, local.x + face.width / 2 - offset.current.x, local.y + face.height / 2 - offset.current.y)
+      const panel = panelPoint(point, face, boxHeightCm)
+      onTransformRef.current(element.id, { xCm: panel.x - offset.current.x, yCm: panel.y - offset.current.y })
     }
     const onUp = () => {
       if (!dragging.current) return
@@ -389,39 +553,190 @@ function ElementMesh({
 
   const onPointerDown = (event: ThreeEvent<PointerEvent>) => {
     event.stopPropagation()
-    const local = worldToFace(event.point, face, boxHeightCm)
-    const xCm = local.x + face.width / 2
-    const yCm = local.y + face.height / 2
-    offset.current = { x: xCm - element.xCm, y: yCm - element.yCm }
+    if (event.button !== 0) return
+    onSelect(element.id)
+    if (preview || element.locked) return
+    const panel = panelPoint(event.point, face, boxHeightCm)
+    offset.current = { x: panel.x - element.xCm, y: panel.y - element.yCm }
     const normal = new Vector3(0, 0, 1).applyEuler(new Euler(...face.rotation))
     plane.current.setFromNormalAndCoplanarPoint(normal, event.point)
     dragging.current = true
-    onSelect(element.id)
     onDragChange(true)
   }
 
   const centerX = element.xCm + element.widthCm / 2 - face.width / 2
   const centerY = element.yCm + element.heightCm / 2 - face.height / 2
+  const radius = Math.max(0.05, Math.min(0.55, element.widthCm / 5, element.heightCm / 5, element.depthCm / 3))
+  const showHandles = selected && !preview && !element.locked
 
   return (
-    <group>
-      <mesh position={[centerX, centerY, 0.35]} onPointerDown={onPointerDown}>
-        <boxGeometry args={[element.widthCm, element.heightCm, 0.4]} />
-        <meshStandardMaterial color={ELEMENT_COLOR[element.kind]} emissive={selected ? '#444' : '#000'} roughness={0.6} />
-      </mesh>
-      {element.kind === 'shoe-bag' ? (
-        <mesh position={[centerX, centerY - element.heightCm / 2 - 3.2, 1.1]} raycast={() => null}>
-          <boxGeometry args={[Math.max(element.widthCm, 4), 6, 3.5]} />
-          <meshStandardMaterial color="#8d6a3a" roughness={0.7} />
+    <group position={[centerX, centerY, outward * (0.35 + element.depthCm / 2)]} rotation={[0, 0, (element.rotationDeg * Math.PI) / 180]}>
+      <RoundedBox
+        args={[element.widthCm, element.heightCm, element.depthCm]}
+        radius={radius}
+        smoothness={2}
+        castShadow
+        receiveShadow
+        onPointerDown={onPointerDown}
+        onPointerOver={(event) => {
+          event.stopPropagation()
+          onHover(element.id)
+        }}
+        onPointerOut={() => onHover(null)}
+        onContextMenu={(event) => {
+          event.stopPropagation()
+          event.nativeEvent.preventDefault()
+          onSelect(element.id)
+          onContextMenu(element.id, event.nativeEvent.clientX, event.nativeEvent.clientY)
+        }}
+      >
+        <meshStandardMaterial
+          color={POCKET_COLOR[element.kind]}
+          map={fabricTexture('weave')}
+          roughness={0.78}
+          emissive={selected ? '#2a2418' : '#000'}
+        />
+        {hovered || selected ? <Edges color={selected ? '#e2a122' : '#f7f3ea'} /> : null}
+      </RoundedBox>
+      <Stitches width={element.widthCm} height={element.heightCm} z={outward * (element.depthCm / 2 + 0.02)} />
+      <ClosureMesh
+        closure={element.closure}
+        width={element.widthCm}
+        height={element.heightCm}
+        depth={element.depthCm}
+        outward={outward}
+      />
+      {element.kind === 'carabiner-loop' || element.kind === 'key-tab' ? (
+        <mesh position={[0, element.heightCm / 2 + 0.15, 0]} raycast={() => null}>
+          <torusGeometry args={[0.72, 0.16, 8, 16]} />
+          <meshStandardMaterial color="#d0d0d0" metalness={0.72} roughness={0.22} />
         </mesh>
       ) : null}
+      {element.kind === 'shoe-bag' ? <HangBag preview={preview} width={element.widthCm} hang={element.heightCm / 2 + 3.2} /> : null}
+      {showHandles ? (
+        <TransformHandles
+          element={element}
+          face={face}
+          boxHeightCm={boxHeightCm}
+          outward={outward}
+          onDragChange={onDragChange}
+          onTransform={onTransform}
+        />
+      ) : null}
+    </group>
+  )
+}
+
+function ProductFaces({
+  project,
+  insideView,
+  preview,
+  placeKind,
+  selectedId,
+  onDragChange,
+  onPlace,
+  onSelect,
+  onTransform,
+  onContextMenu,
+}: Omit<SceneProps, 'theme' | 'onWidth' | 'onHeight' | 'onDepth'>) {
+  const { widthCm, heightCm, depthCm } = project.product
+  const specs = faceSpecs(widthCm, heightCm, depthCm)
+  const [hoveredId, setHoveredId] = useState<string | null>(null)
+  const weave = fabricTexture('weave')
+
+  const onFaceDown = (face: FaceSpec) => (event: ThreeEvent<PointerEvent>) => {
+    event.stopPropagation()
+    if (event.button !== 0) return
+    onDragChange(true)
+    const stop = () => {
+      onDragChange(false)
+      window.removeEventListener('pointerup', stop)
+    }
+    window.addEventListener('pointerup', stop)
+    const panel = panelPoint(event.point, face, heightCm)
+    if (placeKind) onPlace(face.panelId, panel.x, panel.y)
+    else onSelect(null)
+  }
+
+  return (
+    <>
+      {specs.map((face) => {
+        const cutaway = insideView && CUTAWAY.has(face.id)
+        const radius = Math.max(0.2, Math.min(1.05, face.width / 6, face.height / 6))
+        return (
+          <group key={face.id} position={face.position} rotation={face.rotation}>
+            {cutaway ? (
+              <mesh visible={false} onPointerDown={onFaceDown(face)}>
+                <boxGeometry args={[face.width, face.height, 0.4]} />
+                <meshStandardMaterial />
+              </mesh>
+            ) : (
+              <RoundedBox
+                args={[face.width, face.height, 0.7]}
+                radius={radius}
+                smoothness={3}
+                castShadow={!insideView}
+                receiveShadow
+                onPointerDown={onFaceDown(face)}
+              >
+                <meshStandardMaterial
+                  color="#c4b49a"
+                  map={weave}
+                  roughness={0.86}
+                  transparent={insideView}
+                  opacity={insideView ? 0.24 : 1}
+                  depthWrite={!insideView}
+                />
+              </RoundedBox>
+            )}
+            {cutaway ? null : <Stitches width={face.width} height={face.height} z={0.4} />}
+            {project.product.elements
+              .filter((element) => element.panelId === face.panelId)
+              .filter((element) => (insideView ? element.placement === 'inside' || !cutaway : element.placement === 'outside'))
+              .map((element) => (
+                <ElementMesh
+                  key={element.id}
+                  element={element}
+                  face={face}
+                  boxHeightCm={heightCm}
+                  selected={element.id === selectedId}
+                  hovered={element.id === hoveredId}
+                  preview={preview}
+                  onDragChange={onDragChange}
+                  onSelect={onSelect}
+                  onTransform={onTransform}
+                  onHover={setHoveredId}
+                  onContextMenu={onContextMenu}
+                />
+              ))}
+          </group>
+        )
+      })}
+    </>
+  )
+}
+
+function FlapLid({ project, hidden }: { project: ProjectFile; hidden: boolean }) {
+  const flap = project.product.panels.find((panel) => panel.id === 'flap')
+  if (!flap || hidden) return null
+  const size = contourSizeCm(flap.contourCm)
+  const { widthCm, heightCm, depthCm } = project.product
+  const hang = Math.min(size.heightCm * 0.62, heightCm * 0.46)
+  return (
+    <group position={[0, heightCm / 2 - hang / 2 + 0.3, depthCm / 2 + 0.62]}>
+      <RoundedBox args={[Math.max(widthCm - 0.8, 2), hang, 0.5]} radius={0.4} smoothness={2} castShadow>
+        <meshStandardMaterial color="#c4b49a" map={fabricTexture('weave')} roughness={0.84} />
+      </RoundedBox>
+      <Stitches width={widthCm - 0.8} height={hang} z={0.3} />
+      <ClosureMesh closure="flap-buckle" width={Math.max(widthCm - 2, 2)} height={hang} depth={0.5} outward={1} />
     </group>
   )
 }
 
 function BackpackModel({
   project,
-  frontOpen,
+  insideView,
+  preview,
   placeKind,
   selectedId,
   onWidth,
@@ -430,31 +745,60 @@ function BackpackModel({
   onDragChange,
   onPlace,
   onSelect,
-  onMove,
+  onTransform,
+  onContextMenu,
 }: Omit<SceneProps, 'theme'>) {
   const [dragging, setDragging] = useState(false)
-  const { widthCm, heightCm, depthCm } = project.product
+  const { widthCm, heightCm, depthCm, panels } = project.product
   const drag = (value: boolean) => {
     setDragging(value)
     onDragChange(value)
   }
+  const hardware = panels.filter((panel) => panel.kind === 'strap' || panel.kind === 'handle')
 
   return (
     <>
-      <ambientLight intensity={0.75} />
-      <directionalLight position={[40, 80, 30]} intensity={1.2} />
+      <hemisphereLight args={['#f7f2e8', '#8d7b68', 0.5]} />
+      <ambientLight intensity={0.28} />
+      <directionalLight
+        position={[46, 92, 38]}
+        intensity={1.35}
+        castShadow
+        shadow-mapSize-width={1024}
+        shadow-mapSize-height={1024}
+        shadow-bias={-0.0006}
+        shadow-camera-near={1}
+        shadow-camera-far={280}
+        shadow-camera-left={-90}
+        shadow-camera-right={90}
+        shadow-camera-top={90}
+        shadow-camera-bottom={-90}
+      />
       <group position={[0, heightCm / 2, 0]}>
         <ProductFaces
           project={project}
-          frontOpen={frontOpen}
+          insideView={insideView}
+          preview={preview}
           placeKind={placeKind}
           selectedId={selectedId}
           onDragChange={drag}
           onPlace={onPlace}
           onSelect={onSelect}
-          onMove={onMove}
+          onTransform={onTransform}
+          onContextMenu={onContextMenu}
         />
-        <Hardware project={project} />
+        <FlapLid project={project} hidden={insideView} />
+        {hardware.map((panel) => (
+          <VolumePiece
+            key={panel.id}
+            panel={panel}
+            widthCm={widthCm}
+            heightCm={heightCm}
+            depthCm={depthCm}
+            preview={preview}
+            color={panel.kind === 'handle' ? '#c47a3a' : '#5c5146'}
+          />
+        ))}
         <AxisHandle
           axis="x"
           label="Width"
@@ -483,49 +827,29 @@ function BackpackModel({
           onDragChange={drag}
         />
       </group>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.15, 0]} receiveShadow raycast={() => null}>
+        <planeGeometry args={[220, 220]} />
+        <shadowMaterial opacity={0.18} />
+      </mesh>
       <OrbitControls enabled={!dragging} makeDefault enableDamping />
     </>
   )
 }
 
-export function BackpackScene({
-  project,
-  theme,
-  frontOpen,
-  placeKind,
-  selectedId,
-  onWidth,
-  onHeight,
-  onDepth,
-  onDragChange,
-  onPlace,
-  onSelect,
-  onMove,
-}: SceneProps) {
-  const background = theme === 'dark' ? '#17191b' : '#f3f1ec'
-  const grid = theme === 'dark' ? '#6a6258' : '#cfc6b8'
+export function BackpackScene(props: SceneProps) {
+  const background = props.theme === 'dark' ? '#17191b' : '#f3f1ec'
+  const grid = props.theme === 'dark' ? '#6a6258' : '#cfc6b8'
 
   return (
-    <Canvas camera={{ position: [90, 70, 120], fov: 35, near: 0.1, far: 2000 }}>
+    <Canvas
+      shadows
+      dpr={[1, 1.5]}
+      camera={{ position: [90, 70, 120], fov: 35, near: 0.1, far: 2000 }}
+      onContextMenu={(event) => event.preventDefault()}
+    >
       <color attach="background" args={[background]} />
-      <BackpackModel
-        project={project}
-        frontOpen={frontOpen}
-        placeKind={placeKind}
-        selectedId={selectedId}
-        onWidth={onWidth}
-        onHeight={onHeight}
-        onDepth={onDepth}
-        onDragChange={onDragChange}
-        onPlace={onPlace}
-        onSelect={onSelect}
-        onMove={onMove}
-      />
-      <GridTone color={grid} />
+      <BackpackModel {...props} />
+      <gridHelper args={[240, 24, grid, grid]} />
     </Canvas>
   )
-}
-
-function GridTone({ color }: { color: string }) {
-  return <gridHelper args={[240, 24, color, color]} />
 }

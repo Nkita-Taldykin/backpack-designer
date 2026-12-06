@@ -55,12 +55,13 @@ This folder starts without Git. Default branch is `main`. `.gitignore` covers `n
 1. Electron + React skeleton, 3D scene with a box-backpack with handles, save/load JSON, themes.
 2. Panel model and three category templates.
 3. Elements, attachment methods, undo/redo.
-4. Photo underlay and mesh import silhouette.
-5. Fit check, materials, difficulty hint.
-6. PDF, Excel, SVG, PNG, GLB export.
-7. DXF patterns and 1:1 PDF.
-8. Installer build and automated GitHub Releases.
-9. (optional, later) Body fit preview.
+4. Pockets, interior, and visual quality.
+5. Photo underlay and mesh import silhouette.
+6. Fit check, materials, difficulty hint.
+7. PDF, Excel, SVG, PNG, GLB export.
+8. DXF patterns and 1:1 PDF.
+9. Installer build and automated GitHub Releases.
+10. (optional, later, not in v1) Body fit preview.
 
 Do one stage at a time. Do not start the next stage until the previous one is confirmed.
 
@@ -198,6 +199,66 @@ Undo and redo apply to edits in the window. The history is not stored in the fil
         "yCm": 8,
         "widthCm": 12,
         "heightCm": 14
+      }
+    ]
+  }
+}
+```
+
+The panels array in a real file is never empty. It is empty here only to keep the example short.
+
+## STAGE 4 — POCKETS, INTERIOR, AND LOOK
+
+Schema version 5. Older files still open. Their box, panels, and strap shapes stay as they were. Each existing element gains depth, rotation, a lock, a placement, and a closure. Body measurements are still not part of this file.
+
+An element keeps every version 4 field and adds:
+
+- `depthCm` — how far the item stands out from the panel, greater than 0
+- `rotationDeg` — turn on the panel, from -180 to 180. The ring and the number field snap to 5 degrees. A loaded value stays exact.
+- `locked` — when true, the item can be selected but not moved, resized, rotated, or deleted until it is unlocked
+- `placement` — `outside` or `inside`
+- `closure` — `open`, `zipper`, `hidden-zipper`, `flap-buckle`, `flap-magnet`, `velcro`, `snap`, `elastic`, or `drawstring`
+
+Opening an older element fills the new fields:
+
+- A zippered pocket or a zipper element gets closure `zipper`. A hidden pocket gets `hidden-zipper`. Cable elastics get `elastic`. An attachment of velcro or snap becomes that closure. Anything else gets `open`.
+- An internal pocket, hidden pocket, organizer, laptop sleeve, cable elastics, or key tab is `inside`. Anything else is `outside`.
+- Rotation is 0 and the item is unlocked.
+- Depth is 2.5 cm, except 0.4 cm for a zipper and 0.8 cm for a carabiner loop or a key tab.
+
+Kinds also include `compartment` and `divider`. Both are inside. A compartment is a box in the cavity. A divider is a wall standing off its panel: its rectangle is the footprint, and `depthCm` is how far the wall rises.
+
+A 16-inch laptop sleeve is 36 × 25 × 2.5 cm and is placed on the back panel. If the back is smaller than 36 × 25 cm, adding it fails and the sleeve is not clipped to fit.
+
+Edited position, width, and height snap to 0.5 cm. Edited depth snaps to 0.1 cm and is kept between 0.2 and 20 cm. An inside item is also limited by the cavity behind that panel. Two items on the same panel may touch but must not overlap, including when they are rotated. Inside and outside of the same panel share that rule. Duplicate places an unlocked copy on a free spot of the same panel, or fails when the panel is full. Choosing a template still starts from an empty element list. Dragging the box keeps an element when its panel still exists and the rotated rectangle still fits.
+
+Inside view hides the front, the top, and the right side so the cavity can be edited. The other walls stay visible and faint. Preview swings shoulder straps, handles, and a hanging shoe bag on a short spring chain. Edit keeps those pieces on their exact shape. The chain is part of the app. No physics library and no downloaded model or texture.
+
+```json
+{
+  "schemaVersion": 5,
+  "product": {
+    "category": "backpack",
+    "widthCm": 30,
+    "heightCm": 45,
+    "depthCm": 18,
+    "panels": [],
+    "elements": [
+      {
+        "id": "element-1",
+        "kind": "patch-pocket",
+        "name": "Patch pocket",
+        "panelId": "front",
+        "attachment": "stitched",
+        "closure": "zipper",
+        "placement": "outside",
+        "xCm": 4,
+        "yCm": 8,
+        "widthCm": 12,
+        "heightCm": 14,
+        "depthCm": 2.5,
+        "rotationDeg": 0,
+        "locked": false
       }
     ]
   }

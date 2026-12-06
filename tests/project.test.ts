@@ -4,6 +4,8 @@ import { historyFrom, historyPush, historyRedo, historyUndo } from '../src/share
 import {
   addElement,
   buildPanels,
+  duplicateElement,
+  hardwareStations,
   contourSizeCm,
   createDefaultProject,
   createTemplate,
@@ -12,7 +14,9 @@ import {
   ProjectFileError,
   resizeProduct,
   serializeProject,
+  setElementLocked,
   setSternumStrap,
+  updateElement,
   updatePanelShape,
   volumeLiters,
   type PointCm,
@@ -50,7 +54,7 @@ describe('project file', () => {
       note: 'extra fields are ignored',
     })
 
-    assert.equal(loaded.schemaVersion, 4)
+    assert.equal(loaded.schemaVersion, 5)
     assert.deepEqual(loaded.product.elements, [])
     assert.equal(loaded.product.category, 'backpack')
     assert.equal(loaded.product.widthCm, 28)
@@ -117,7 +121,7 @@ describe('project file', () => {
     })
 
     const strap = loaded.product.panels[1]
-    assert.equal(loaded.schemaVersion, 4)
+    assert.equal(loaded.schemaVersion, 5)
     assert.deepEqual(loaded.product.elements, [])
     assert.deepEqual(strap.contourCm, contour)
     assert.equal(loaded.product.panels[0].shape, undefined)
@@ -287,7 +291,7 @@ describe('project file', () => {
     assert.equal(added.ok, true)
     if (!added.ok) return
     const loaded = parseProjectJson(JSON.stringify({ schemaVersion: 3, product: added.product }))
-    assert.equal(loaded.schemaVersion, 4)
+    assert.equal(loaded.schemaVersion, 5)
     assert.equal(loaded.product.elements.length, 1)
     assert.equal(loaded.product.elements[0].attachment, 'stitched')
     assert.equal(loaded.product.elements[0].kind, 'patch-pocket')
@@ -310,10 +314,15 @@ describe('project file', () => {
         name: 'Patch pocket',
         panelId: 'top',
         attachment: 'stitched',
+        closure: 'open',
+        placement: 'outside',
         xCm: 0,
         yCm: 0,
         widthCm: 4,
         heightCm: 4,
+        depthCm: 2.5,
+        rotationDeg: 0,
+        locked: false,
       },
     ]
     assert.equal(resizeProduct(bag, { widthCm: 36 }).elements.length, 0)
@@ -330,5 +339,147 @@ describe('project file', () => {
     const redone = historyRedo(undone)
     assert.equal(redone.present.product.elements[0].attachment, 'carabiner')
     assert.equal(historyUndo(start), start)
+  })
+
+  it('fills depth, closure, placement, and lock when an older element opens', () => {
+    const loaded = migrateProject({
+      schemaVersion: 4,
+      product: {
+        category: 'backpack',
+        widthCm: 30,
+        heightCm: 45,
+        depthCm: 18,
+        panels: buildPanels('backpack', 30, 45, 18),
+        elements: [
+          {
+            id: 'element-1',
+            kind: 'zippered-pocket',
+            name: 'Zippered pocket',
+            panelId: 'front',
+            attachment: 'zipper',
+            xCm: 4,
+            yCm: 8,
+            widthCm: 12,
+            heightCm: 14,
+          },
+          {
+            id: 'element-2',
+            kind: 'hidden-pocket',
+            name: 'Hidden pocket',
+            panelId: 'back',
+            attachment: 'velcro',
+            xCm: 4,
+            yCm: 8,
+            widthCm: 10,
+            heightCm: 12,
+          },
+          {
+            id: 'element-3',
+            kind: 'cable-elastics',
+            name: 'Cable elastics',
+            panelId: 'side-left',
+            attachment: 'stitched',
+            xCm: 1,
+            yCm: 4,
+            widthCm: 8,
+            heightCm: 3,
+          },
+          {
+            id: 'element-4',
+            kind: 'key-tab',
+            name: 'Key tab',
+            panelId: 'side-right',
+            attachment: 'snap',
+            xCm: 2,
+            yCm: 6,
+            widthCm: 2,
+            heightCm: 4,
+          },
+        ],
+      },
+    })
+
+    assert.equal(loaded.schemaVersion, 5)
+    const [zip, hidden, elastic, key] = loaded.product.elements
+    assert.equal(zip.closure, 'zipper')
+    assert.equal(zip.placement, 'outside')
+    assert.equal(zip.depthCm, 2.5)
+    assert.equal(zip.rotationDeg, 0)
+    assert.equal(zip.locked, false)
+    assert.equal(hidden.closure, 'hidden-zipper')
+    assert.equal(hidden.placement, 'inside')
+    assert.equal(elastic.closure, 'elastic')
+    assert.equal(elastic.placement, 'inside')
+    assert.equal(key.closure, 'snap')
+    assert.equal(key.depthCm, 0.8)
+    assert.deepEqual(parseProjectJson(serializeProject(loaded)).product.elements, loaded.product.elements)
+  })
+
+  it('keeps a lock, refuses a move, and copies onto a free spot', () => {
+    const product = createTemplate('backpack')
+    const added = addElement(product, { kind: 'patch-pocket', panelId: 'front', xCm: 10, yCm: 12 })
+    assert.equal(added.ok, true)
+    if (!added.ok) return
+    const id = added.product.elements[0].id
+    const locked = setElementLocked(added.product, id, true)
+    const moved = updateElement(locked, id, { xCm: 1, yCm: 1 })
+    assert.equal(moved.ok, false)
+    assert.equal(locked.elements[0].xCm, added.product.elements[0].xCm)
+    const copied = duplicateElement(locked, id)
+    assert.equal(copied.ok, true)
+    if (!copied.ok) return
+    assert.equal(copied.product.elements.length, 2)
+    assert.equal(copied.product.elements[1].locked, false)
+    assert.equal(copied.product.elements[1].closure, 'open')
+    assert.notEqual(copied.product.elements[1].xCm, copied.product.elements[0].xCm)
+  })
+
+  it('rejects a rotated item that crosses another item', () => {
+    const product = createTemplate('backpack')
+    const first = addElement(product, { kind: 'zipper', panelId: 'front', xCm: 15, yCm: 10 })
+    assert.equal(first.ok, true)
+    if (!first.ok) return
+    const second = addElement(first.product, { kind: 'zipper', panelId: 'front', xCm: 15, yCm: 14 })
+    assert.equal(second.ok, true)
+    if (!second.ok) return
+    const turned = updateElement(second.product, second.product.elements[1].id, { rotationDeg: 90 })
+    assert.equal(turned.ok, false)
+    const saved = updateElement(second.product, second.product.elements[1].id, { rotationDeg: 12, depthCm: 4.24 })
+    assert.equal(saved.ok, true)
+    if (!saved.ok) return
+    assert.equal(saved.product.elements[1].rotationDeg, 10)
+    assert.equal(saved.product.elements[1].depthCm, 4.2)
+    const loaded = parseProjectJson(serializeProject({ schemaVersion: 5, product: saved.product }))
+    assert.equal(loaded.product.elements[1].rotationDeg, 10)
+    assert.equal(loaded.product.elements[1].depthCm, 4.2)
+  })
+
+  it('refuses to clip a 16-inch laptop sleeve onto a small back', () => {
+    const small = addElement(createTemplate('backpack'), { kind: 'laptop-sleeve', panelId: 'front', xCm: 10, yCm: 10 })
+    assert.equal(small.ok, false)
+    const wide = resizeProduct(createTemplate('backpack'), { widthCm: 40 })
+    const added = addElement(wide, { kind: 'laptop-sleeve', panelId: 'front', xCm: 10, yCm: 10 })
+    assert.equal(added.ok, true)
+    if (!added.ok) return
+    assert.equal(added.product.elements[0].panelId, 'back')
+    assert.equal(added.product.elements[0].placement, 'inside')
+    assert.equal(added.product.elements[0].widthCm, 36)
+    assert.equal(added.product.elements[0].heightCm, 25)
+    assert.equal(added.product.elements[0].depthCm, 2.5)
+  })
+
+  it('builds a thick centerline for a strap and a handle', () => {
+    const backpack = createTemplate('backpack')
+    const strap = backpack.panels.find((item) => item.id === 'strap-left')
+    const handle = backpack.panels.find((item) => item.id === 'handle')
+    assert.ok(strap && handle)
+    const strapPath = hardwareStations(strap)
+    const handlePath = hardwareStations(handle)
+    assert.ok(strapPath && handlePath)
+    assert.ok(strapPath.length > 4)
+    assert.ok(handlePath.length > 4)
+    assert.ok(strapPath[strapPath.length - 1].widthCm > strapPath[0].widthCm)
+    assert.ok(strapPath.every((station) => station.thicknessCm > 0 && station.widthCm > 0))
+    assert.equal(hardwareStations(backpack.panels[0]), null)
   })
 })

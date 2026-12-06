@@ -3,35 +3,42 @@ import { historyFrom, historyPush, historyRedo, historyUndo, type HistoryState }
 import {
   ATTACHMENT_LABELS,
   ATTACHMENTS,
+  CLOSURE_LABELS,
+  CLOSURES,
   ELEMENT_KINDS,
   ELEMENT_LABELS,
   addElement,
   contourSizeCm,
   createDefaultProject,
   createTemplate,
-  moveElement,
+  duplicateElement,
   parseProjectJson,
+  placementForKind,
   ProjectFileError,
   removeElement,
-  resizeElement,
   resizeProduct,
   serializeProject,
   setElementAttachment,
+  setElementClosure,
+  setElementLocked,
   setSternumStrap,
+  updateElement,
   updatePanelShape,
   volumeLiters,
   type Attachment,
+  type Closure,
   type ElementKind,
+  type ElementPatch,
   type PanelShape,
   type ProductCategory,
+  type ProductElement,
   type ProjectFile,
 } from '../../shared/project'
 import { BackpackScene } from './scene/BackpackScene'
 import { applyTheme, readStoredTheme, storeTheme, type ThemeChoice } from './theme'
 
 function fileName(filePath: string): string {
-  const parts = filePath.split(/[/\\]/)
-  return parts[parts.length - 1] || filePath
+  return filePath.split(/[/\\]/).pop() || filePath
 }
 
 function formatCm(value: number): string {
@@ -52,6 +59,14 @@ const SHAPE_FIELDS: { key: keyof PanelShape; label: string; step: number; min: n
   { key: 'paddingCm', label: 'Padding', step: 0.05, min: 0, max: 4 },
 ]
 
+function hintFor(selected: ProductElement | null, preview: boolean, insideView: boolean): string {
+  if (preview) return 'Preview: straps, handles, and a shoe bag swing as you rotate. Switch to Edit to change them.'
+  if (insideView && !selected) return 'Inside view. Click a wall to place a compartment, divider, or pocket. Esc leaves the selection.'
+  if (!selected) return 'Click an item to select it. Choose an item, then click a face. Drag the colored arrows to resize the product.'
+  if (selected.locked) return 'This item is locked. Press L or Unlock before you move, resize, rotate, or delete it.'
+  return 'Drag to move. Corners resize. The blue ring rotates. The cone sets depth. Right-click for duplicate, delete, and lock.'
+}
+
 export function App() {
   const [history, setHistory] = useState<HistoryState<ProjectFile>>(() => historyFrom(createDefaultProject()))
   const [filePath, setFilePath] = useState<string | null>(null)
@@ -59,17 +74,22 @@ export function App() {
   const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>('light')
   const [aboutOpen, setAboutOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [frontOpen, setFrontOpen] = useState(false)
+  const [insideView, setInsideView] = useState(false)
+  const [preview, setPreview] = useState(false)
   const [placeKind, setPlaceKind] = useState<ElementKind | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
   const project = history.present
   const projectRef = useRef(project)
   projectRef.current = project
   const editOrigin = useRef<ProjectFile | null>(null)
+  const selectedIdRef = useRef(selectedId)
+  selectedIdRef.current = selectedId
 
   const live = useCallback((next: ProjectFile) => {
     projectRef.current = next
     setHistory((current) => ({ ...current, present: next }))
+    setError(null)
   }, [])
 
   const commit = useCallback((next: ProjectFile) => {
@@ -103,6 +123,61 @@ export function App() {
     setHistory((current) => historyRedo(current))
     setError(null)
   }, [])
+
+  const applyPatch = useCallback(
+    (id: string, patch: ElementPatch, mode: 'live' | 'commit') => {
+      const result = updateElement(projectRef.current.product, id, patch)
+      if (!result.ok) {
+        if (mode === 'commit') setError(result.message)
+        return false
+      }
+      const next = { ...projectRef.current, product: result.product }
+      if (mode === 'live') live(next)
+      else commit(next)
+      return true
+    },
+    [commit, live],
+  )
+
+  const duplicateSelected = useCallback(
+    (id: string) => {
+      const result = duplicateElement(projectRef.current.product, id)
+      if (!result.ok) {
+        setError(result.message)
+        return
+      }
+      const copy = result.product.elements[result.product.elements.length - 1]
+      commit({ ...projectRef.current, product: result.product })
+      setSelectedId(copy?.id ?? null)
+      setMenu(null)
+    },
+    [commit],
+  )
+
+  const deleteSelected = useCallback(
+    (id: string) => {
+      const current = projectRef.current.product.elements.find((item) => item.id === id)
+      if (!current) return
+      if (current.locked) {
+        setError('This item is locked.')
+        return
+      }
+      commit({ ...projectRef.current, product: removeElement(projectRef.current.product, id) })
+      setSelectedId(null)
+      setMenu(null)
+    },
+    [commit],
+  )
+
+  const toggleLock = useCallback(
+    (id: string) => {
+      const current = projectRef.current.product.elements.find((item) => item.id === id)
+      if (!current) return
+      commit({ ...projectRef.current, product: setElementLocked(projectRef.current.product, id, !current.locked) })
+      setMenu(null)
+    },
+    [commit],
+  )
 
   useEffect(() => {
     setResolvedTheme(applyTheme(themeChoice))
@@ -148,6 +223,7 @@ export function App() {
       projectRef.current = loaded
       setHistory(historyFrom(loaded))
       setSelectedId(null)
+      setMenu(null)
       setFilePath(result.filePath)
       await window.desktop.setPath(result.filePath)
       setError(null)
@@ -162,6 +238,7 @@ export function App() {
     projectRef.current = next
     setHistory(historyFrom(next))
     setSelectedId(null)
+    setMenu(null)
     setFilePath(null)
     setError(null)
     if (window.desktop) await window.desktop.setPath(null)
@@ -183,7 +260,11 @@ export function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setAboutOpen(false)
+      if (event.key === 'Escape') {
+        setAboutOpen(false)
+        setMenu(null)
+        setSelectedId(null)
+      }
       const target = event.target
       if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) {
         return
@@ -193,14 +274,53 @@ export function App() {
         event.preventDefault()
         if (event.shiftKey) redo()
         else undo()
-      } else if ((event.ctrlKey || event.metaKey) && key === 'y') {
+        return
+      }
+      if ((event.ctrlKey || event.metaKey) && key === 'y') {
         event.preventDefault()
         redo()
+        return
       }
+      const id = selectedIdRef.current
+      if (!id) return
+      if ((event.ctrlKey || event.metaKey) && key === 'd') {
+        event.preventDefault()
+        duplicateSelected(id)
+        return
+      }
+      if (key === 'l' && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault()
+        toggleLock(id)
+        return
+      }
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        event.preventDefault()
+        deleteSelected(id)
+        return
+      }
+      const nudge: Record<string, [number, number]> = {
+        ArrowLeft: [-0.5, 0],
+        ArrowRight: [0.5, 0],
+        ArrowDown: [0, -0.5],
+        ArrowUp: [0, 0.5],
+      }
+      const step = nudge[event.key]
+      if (!step) return
+      event.preventDefault()
+      const current = projectRef.current.product.elements.find((item) => item.id === id)
+      if (!current) return
+      applyPatch(id, { xCm: current.xCm + step[0], yCm: current.yCm + step[1] }, 'commit')
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [redo, undo])
+  }, [applyPatch, deleteSelected, duplicateSelected, redo, toggleLock, undo])
+
+  useEffect(() => {
+    if (!menu) return
+    const close = () => setMenu(null)
+    window.addEventListener('pointerdown', close)
+    return () => window.removeEventListener('pointerdown', close)
+  }, [menu])
 
   const onDragChange = useCallback(
     (dragging: boolean) => {
@@ -215,7 +335,7 @@ export function App() {
 
   const onPlace = useCallback(
     (panelId: string, xCm: number, yCm: number) => {
-      if (!placeKind) return
+      if (!placeKind || placementForKind(placeKind) !== (insideView ? 'inside' : 'outside')) return
       const result = addElement(projectRef.current.product, { kind: placeKind, panelId, xCm, yCm })
       if (!result.ok) {
         setError(result.message)
@@ -225,22 +345,32 @@ export function App() {
       commit({ ...projectRef.current, product: result.product })
       setSelectedId(added?.id ?? null)
     },
-    [commit, placeKind],
+    [commit, insideView, placeKind],
   )
 
-  const onMove = useCallback(
-    (id: string, xCm: number, yCm: number) => {
-      const result = moveElement(projectRef.current.product, id, xCm, yCm)
-      if (!result.ok) return
-      live({ ...projectRef.current, product: result.product })
+  const onTransform = useCallback(
+    (id: string, patch: ElementPatch) => {
+      applyPatch(id, patch, 'live')
     },
-    [live],
+    [applyPatch],
   )
 
   const { widthCm, heightCm, depthCm } = project.product
   const liters = volumeLiters(widthCm, heightCm, depthCm)
   const hasSternum = project.product.panels.some((panel) => panel.id === 'strap-sternum')
   const selected = project.product.elements.find((element) => element.id === selectedId) ?? null
+  const addable = ELEMENT_KINDS.filter((kind) => placementForKind(kind) === (insideView ? 'inside' : 'outside'))
+
+  const editNumber = (patch: ElementPatch) => {
+    if (!selected) return
+    if (!editOrigin.current) editOrigin.current = projectRef.current
+    const result = updateElement(projectRef.current.product, selected.id, patch)
+    if (!result.ok) {
+      setError(result.message)
+      return
+    }
+    live({ ...projectRef.current, product: result.product })
+  }
 
   if (!window.desktop) {
     return (
@@ -300,6 +430,7 @@ export function App() {
                 onClick={() => {
                   commit({ ...project, product: createTemplate(template.id) })
                   setSelectedId(null)
+                  setMenu(null)
                 }}
               >
                 {template.label}
@@ -317,14 +448,14 @@ export function App() {
           ) : null}
           <h2>Add item</h2>
           <label className="element-add">
-            Click a face to place
+            {insideView ? 'Click an inside wall to place' : 'Click a face to place'}
             <select
               aria-label="Item to add"
-              value={placeKind ?? ''}
+              value={placeKind && addable.includes(placeKind) ? placeKind : ''}
               onChange={(event) => setPlaceKind(event.target.value === '' ? null : (event.target.value as ElementKind))}
             >
               <option value="">Choose…</option>
-              {ELEMENT_KINDS.map((kind) => (
+              {addable.map((kind) => (
                 <option key={kind} value={kind}>
                   {ELEMENT_LABELS[kind]}
                 </option>
@@ -384,111 +515,125 @@ export function App() {
               <li key={element.id} data-selected={element.id === selectedId}>
                 <button type="button" className="item-name" onClick={() => setSelectedId(element.id)}>
                   {element.name}
+                  {element.locked ? ' · locked' : ''}
                 </button>
                 <span>
-                  {formatCm(element.widthCm)} × {formatCm(element.heightCm)} cm · {ATTACHMENT_LABELS[element.attachment]}
+                  {formatCm(element.widthCm)} × {formatCm(element.heightCm)} × {formatCm(element.depthCm)} cm ·{' '}
+                  {CLOSURE_LABELS[element.closure]} · {element.placement === 'inside' ? 'Inside' : 'Outside'}
                 </span>
-                {selected?.id === element.id ? (
-                  <div className="shape-fields">
-                    <label>
-                      Attachment
-                      <select
-                        aria-label={`${element.name} attachment`}
-                        value={element.attachment}
-                        onChange={(event) =>
-                          commit({
-                            ...project,
-                            product: setElementAttachment(project.product, element.id, event.target.value as Attachment),
-                          })
-                        }
-                      >
-                        {ATTACHMENTS.map((attachment) => (
-                          <option key={attachment} value={attachment}>
-                            {ATTACHMENT_LABELS[attachment]}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      Width
-                      <input
-                        type="number"
-                        aria-label={`${element.name} width`}
-                        step={0.5}
-                        min={0.5}
-                        value={element.widthCm}
-                        onFocus={() => {
-                          if (!editOrigin.current) editOrigin.current = projectRef.current
-                        }}
-                        onChange={(event) => {
-                          const value = Number(event.target.value)
-                          if (!Number.isFinite(value)) return
-                          const result = resizeElement(projectRef.current.product, element.id, value, element.heightCm)
-                          if (!result.ok) {
-                            setError(result.message)
-                            return
-                          }
-                          setError(null)
-                          live({ ...projectRef.current, product: result.product })
-                        }}
-                        onBlur={() => finishEdit()}
-                      />
-                    </label>
-                    <label>
-                      Height
-                      <input
-                        type="number"
-                        aria-label={`${element.name} height`}
-                        step={0.5}
-                        min={0.5}
-                        value={element.heightCm}
-                        onFocus={() => {
-                          if (!editOrigin.current) editOrigin.current = projectRef.current
-                        }}
-                        onChange={(event) => {
-                          const value = Number(event.target.value)
-                          if (!Number.isFinite(value)) return
-                          const result = resizeElement(projectRef.current.product, element.id, element.widthCm, value)
-                          if (!result.ok) {
-                            setError(result.message)
-                            return
-                          }
-                          setError(null)
-                          live({ ...projectRef.current, product: result.product })
-                        }}
-                        onBlur={() => finishEdit()}
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      className="item-delete"
-                      onClick={() => {
-                        commit({ ...project, product: removeElement(project.product, element.id) })
-                        setSelectedId(null)
-                      }}
-                    >
-                      Delete
-                    </button>
-                  </div>
-                ) : null}
               </li>
             ))}
           </ul>
         </aside>
         <div className="viewport">
           {error ? <p className="banner">{error}</p> : null}
-          <button
-            type="button"
-            className="front-toggle"
-            aria-pressed={frontOpen}
-            onClick={() => setFrontOpen((open) => !open)}
-          >
-            {frontOpen ? 'Close front' : 'Open front'}
-          </button>
+          <div className="view-controls">
+            <button type="button" aria-pressed={insideView} onClick={() => setInsideView((open) => !open)}>
+              {insideView ? 'Outside' : 'Inside'}
+            </button>
+            <div role="group" aria-label="Mode">
+              <button type="button" aria-pressed={!preview} onClick={() => setPreview(false)}>
+                Edit
+              </button>
+              <button type="button" aria-pressed={preview} onClick={() => setPreview(true)}>
+                Preview
+              </button>
+            </div>
+          </div>
+          {selected ? (
+            <form
+              className="inspector"
+              onSubmit={(event) => event.preventDefault()}
+            >
+              <h2>{selected.name}</h2>
+              <div className="shape-fields">
+                {(
+                  [
+                    ['X', 'xCm', selected.xCm, 0.5],
+                    ['Y', 'yCm', selected.yCm, 0.5],
+                    ['Rotation', 'rotationDeg', selected.rotationDeg, 5],
+                    ['Width', 'widthCm', selected.widthCm, 0.5],
+                    ['Height', 'heightCm', selected.heightCm, 0.5],
+                    ['Depth', 'depthCm', selected.depthCm, 0.1],
+                  ] as const
+                ).map(([label, key, value, step]) => (
+                  <label key={key}>
+                    {label}
+                    <input
+                      type="number"
+                      aria-label={`${selected.name} ${label}`}
+                      step={step}
+                      disabled={selected.locked}
+                      value={value}
+                      onFocus={() => {
+                        if (!editOrigin.current) editOrigin.current = projectRef.current
+                      }}
+                      onChange={(event) => {
+                        const next = Number(event.target.value)
+                        if (!Number.isFinite(next)) return
+                        editNumber({ [key]: next })
+                      }}
+                      onBlur={() => finishEdit()}
+                    />
+                  </label>
+                ))}
+                <label>
+                  Closure
+                  <select
+                    aria-label={`${selected.name} closure`}
+                    value={selected.closure}
+                    onChange={(event) =>
+                      commit({
+                        ...project,
+                        product: setElementClosure(project.product, selected.id, event.target.value as Closure),
+                      })
+                    }
+                  >
+                    {CLOSURES.map((closure) => (
+                      <option key={closure} value={closure}>
+                        {CLOSURE_LABELS[closure]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Attachment
+                  <select
+                    aria-label={`${selected.name} attachment`}
+                    value={selected.attachment}
+                    onChange={(event) =>
+                      commit({
+                        ...project,
+                        product: setElementAttachment(project.product, selected.id, event.target.value as Attachment),
+                      })
+                    }
+                  >
+                    {ATTACHMENTS.map((attachment) => (
+                      <option key={attachment} value={attachment}>
+                        {ATTACHMENT_LABELS[attachment]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <div className="inspector-actions">
+                <button type="button" onClick={() => toggleLock(selected.id)}>
+                  {selected.locked ? 'Unlock' : 'Lock'}
+                </button>
+                <button type="button" onClick={() => duplicateSelected(selected.id)}>
+                  Duplicate
+                </button>
+                <button type="button" className="item-delete" disabled={selected.locked} onClick={() => deleteSelected(selected.id)}>
+                  Delete
+                </button>
+              </div>
+            </form>
+          ) : null}
           <BackpackScene
             project={project}
             theme={resolvedTheme}
-            frontOpen={frontOpen}
+            insideView={insideView}
+            preview={preview}
             placeKind={placeKind}
             selectedId={selectedId}
             onWidth={(width) => live({ ...projectRef.current, product: resizeProduct(projectRef.current.product, { widthCm: width }) })}
@@ -498,10 +643,35 @@ export function App() {
             onDepth={(depth) => live({ ...projectRef.current, product: resizeProduct(projectRef.current.product, { depthCm: depth }) })}
             onDragChange={onDragChange}
             onPlace={onPlace}
-            onSelect={setSelectedId}
-            onMove={onMove}
+            onSelect={(id) => {
+              setSelectedId(id)
+              setMenu(null)
+            }}
+            onTransform={onTransform}
+            onContextMenu={(id, x, y) => {
+              setSelectedId(id)
+              setMenu({ id, x, y })
+            }}
           />
-          <p className="hint">Choose an item, then click a face. Drag arrows to resize. Left mouse rotates, wheel zooms.</p>
+          {menu ? (
+            <div className="context-menu" style={{ left: menu.x, top: menu.y }} role="menu" onPointerDown={(event) => event.stopPropagation()}>
+              <button type="button" role="menuitem" onClick={() => duplicateSelected(menu.id)}>
+                Duplicate
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={project.product.elements.find((item) => item.id === menu.id)?.locked}
+                onClick={() => deleteSelected(menu.id)}
+              >
+                Delete
+              </button>
+              <button type="button" role="menuitem" onClick={() => toggleLock(menu.id)}>
+                {project.product.elements.find((item) => item.id === menu.id)?.locked ? 'Unlock' : 'Lock'}
+              </button>
+            </div>
+          ) : null}
+          <p className="hint">{hintFor(selected, preview, insideView)}</p>
         </div>
       </div>
       {aboutOpen ? (
@@ -515,8 +685,8 @@ export function App() {
             <h2 id="about-title">About</h2>
             <p>Use only images and models you have the right to use.</p>
             <p>
-              Pattern accuracy: this version shows a box you can resize. It is not a finished sewing
-              pattern. Check every measurement before you cut fabric.
+              Pattern accuracy: this version shows a backpack you can resize and fit with pockets. It is
+              not a finished sewing pattern. Check every measurement before you cut fabric.
             </p>
             <p>
               License: this app is free software under the MIT License. It is provided as is, without

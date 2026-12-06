@@ -280,11 +280,18 @@ input {
   font-size: 13px;
 }
 
-.front-toggle {
+.view-controls {
   position: absolute;
   top: 12px;
-  right: 14px;
+  left: 14px;
   z-index: 2;
+  display: flex;
+  gap: 8px;
+}
+
+.view-controls button,
+.inspector-actions button,
+.context-menu button {
   border: 1px solid var(--line);
   background: var(--panel);
   color: var(--text);
@@ -293,9 +300,74 @@ input {
   cursor: pointer;
 }
 
-.front-toggle[aria-pressed='true'] {
+.view-controls button[aria-pressed='true'] {
   color: var(--accent);
   border-color: var(--accent);
+}
+
+.view-controls div {
+  display: flex;
+  gap: 0;
+}
+
+.view-controls div button:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.view-controls div button:last-child {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  margin-left: -1px;
+}
+
+.inspector {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  z-index: 2;
+  width: 232px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.inspector h2 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+
+.inspector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.inspector-actions button:disabled,
+.context-menu button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.context-menu {
+  position: fixed;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  min-width: 140px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.context-menu button {
+  text-align: left;
+  background: transparent;
 }
 
 .file-actions button:disabled {
