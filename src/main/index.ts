@@ -2,7 +2,8 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, type OpenDialogOptions, type
 import { existsSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import type { MenuAction } from '../shared/desktop'
+import type { MenuAction, ReferenceKind } from '../shared/desktop'
+import { readReferenceFile } from './references'
 
 let currentPath: string | null = null
 
@@ -157,6 +158,30 @@ function registerIpc(): void {
       return { ok: false, error: message }
     }
   })
+
+  ipcMain.handle('reference:pick-photo', async () => pickReference('photo', 'Photo', ['png', 'jpg', 'jpeg', 'webp']))
+  ipcMain.handle('reference:pick-model', async () => pickReference('silhouette', 'Model', ['glb', 'gltf', 'obj', 'stl']))
+
+  ipcMain.handle('reference:read', async (_event, kind: unknown, filePath: unknown) => {
+    if ((kind !== 'photo' && kind !== 'silhouette') || typeof filePath !== 'string') {
+      return { ok: false, error: 'This file type cannot be used.' }
+    }
+    return readReferenceFile(kind, filePath)
+  })
+}
+
+async function pickReference(kind: ReferenceKind, label: string, extensions: string[]) {
+  const options: OpenDialogOptions = {
+    title: kind === 'photo' ? 'Open photo' : 'Open model',
+    filters: [{ name: label, extensions }],
+    properties: ['openFile'],
+  }
+  const parent = focusedWindow()
+  const result = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
+  if (result.canceled || !result.filePaths[0]) {
+    return { ok: false, canceled: true }
+  }
+  return readReferenceFile(kind, result.filePaths[0])
 }
 
 app.whenReady().then(() => {

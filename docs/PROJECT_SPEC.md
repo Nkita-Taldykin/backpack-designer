@@ -267,6 +267,48 @@ Inside view hides the front, the top, and the right side so the cavity can be ed
 
 The panels array in a real file is never empty. It is empty here only to keep the example short.
 
+## STAGE 5 — PHOTO AND SILHOUETTE
+
+Schema version 6. Older files still open. Their box, panels, strap shapes, and elements stay as they were. The reference list starts empty. Body measurements are still not part of this file.
+
+A project keeps the version 5 product and adds `references`:
+
+- `photo` — `null`, or a picture behind the product. Fields: `path`, `name` (the file name only), `widthCm` from 5 to 200, `opacity` from 0.05 to 1. The picture stays a flat image. Its height follows the file. It is not turned into a 3D shape.
+- `silhouette` — `null`, or a mesh to trace. Fields: `path`, `name`, `format` (`glb`, `gltf`, `obj`, or `stl`), `scale` from 0.2 to 5, `opacity` from 0.05 to 1. Scale 1 fits the mesh inside the current box. The mesh is translucent and cannot be edited. Clicks pass through it.
+
+The JSON stores the path, not the file bytes. If the file is missing, the project still opens and the window says so. A glTF may read other files only from its own folder, such as a `.bin`. It does not use the network. One file is at most 32 MB. A bad path, name, format, or number does not open.
+
+File → New clears both references. Choosing a template or dragging the box does not.
+
+```json
+{
+  "schemaVersion": 6,
+  "product": {
+    "category": "backpack",
+    "widthCm": 30,
+    "heightCm": 45,
+    "depthCm": 18,
+    "panels": [],
+    "elements": []
+  },
+  "references": {
+    "photo": {
+      "path": "C:\\Users\\me\\side.jpg",
+      "name": "side.jpg",
+      "widthCm": 45,
+      "opacity": 0.45
+    },
+    "silhouette": {
+      "path": "C:\\Users\\me\\pack.glb",
+      "name": "pack.glb",
+      "format": "glb",
+      "scale": 1,
+      "opacity": 0.35
+    }
+  }
+}
+```
+
 ```json
 {
   "schemaVersion": 3,

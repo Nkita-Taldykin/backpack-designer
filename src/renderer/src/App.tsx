@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { ReferenceFile } from '../../shared/desktop'
 import { historyFrom, historyPush, historyRedo, historyUndo, type HistoryState } from '../../shared/history'
 import {
   ATTACHMENT_LABELS,
@@ -12,6 +13,8 @@ import {
   createDefaultProject,
   createTemplate,
   duplicateElement,
+  makePhotoReference,
+  makeSilhouetteReference,
   parseProjectJson,
   placementForKind,
   ProjectFileError,
@@ -24,7 +27,11 @@ import {
   setSternumStrap,
   updateElement,
   updatePanelShape,
+  updatePhoto,
+  updateSilhouette,
   volumeLiters,
+  withPhoto,
+  withSilhouette,
   type Attachment,
   type Closure,
   type ElementKind,
@@ -35,7 +42,17 @@ import {
   type ProjectFile,
 } from '../../shared/project'
 import { BackpackScene } from './scene/BackpackScene'
+import type { PhotoView, SilhouetteView } from './scene/references'
 import { applyTheme, readStoredTheme, storeTheme, type ThemeChoice } from './theme'
+
+function cloneReference(file: ReferenceFile): ReferenceFile {
+  return {
+    filePath: file.filePath,
+    name: file.name,
+    bytes: new Uint8Array(file.bytes),
+    resources: file.resources.map((item) => ({ name: item.name, bytes: new Uint8Array(item.bytes) })),
+  }
+}
 
 function fileName(filePath: string): string {
   return filePath.split(/[/\\]/).pop() || filePath
@@ -74,6 +91,10 @@ export function App() {
   const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>('light')
   const [aboutOpen, setAboutOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [referenceWarning, setReferenceWarning] = useState<string | null>(null)
+  const [decodeWarning, setDecodeWarning] = useState<string | null>(null)
+  const [photoFile, setPhotoFile] = useState<ReferenceFile | null>(null)
+  const [modelFile, setModelFile] = useState<ReferenceFile | null>(null)
   const [insideView, setInsideView] = useState(false)
   const [preview, setPreview] = useState(false)
   const [placeKind, setPlaceKind] = useState<ElementKind | null>(null)
@@ -188,6 +209,40 @@ export function App() {
     return () => media.removeEventListener('change', onChange)
   }, [themeChoice])
 
+  const photoPath = project.references.photo?.path ?? null
+  const modelPath = project.references.silhouette?.path ?? null
+
+  useEffect(() => {
+    const photo = photoPath ? projectRef.current.references.photo : null
+    const model = modelPath ? projectRef.current.references.silhouette : null
+    let cancelled = false
+    void (async () => {
+      if (!window.desktop) return
+      const warnings: string[] = []
+      let nextPhoto: ReferenceFile | null = null
+      let nextModel: ReferenceFile | null = null
+      if (photo) {
+        const result = await window.desktop.readReference('photo', photo.path)
+        if (cancelled) return
+        if (result.ok) nextPhoto = cloneReference(result.file)
+        else if ('error' in result) warnings.push(result.error)
+      }
+      if (model) {
+        const result = await window.desktop.readReference('silhouette', model.path)
+        if (cancelled) return
+        if (result.ok) nextModel = cloneReference(result.file)
+        else if ('error' in result) warnings.push(result.error)
+      }
+      if (cancelled) return
+      setPhotoFile(nextPhoto)
+      setModelFile(nextModel)
+      setReferenceWarning(warnings.length > 0 ? warnings.join(' ') : null)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [photoPath, modelPath])
+
   useEffect(() => {
     const title = filePath ? `Backpack Designer — ${fileName(filePath)}` : 'Backpack Designer'
     document.title = title
@@ -232,6 +287,31 @@ export function App() {
       setError(message)
     }
   }, [])
+
+  const pickPhoto = useCallback(async () => {
+    if (!window.desktop) return
+    const result = await window.desktop.pickPhoto()
+    if (!result.ok) {
+      if ('error' in result) setError(result.error)
+      return
+    }
+    commit(withPhoto(projectRef.current, makePhotoReference(result.file.filePath, projectRef.current.product.heightCm)))
+  }, [commit])
+
+  const pickModel = useCallback(async () => {
+    if (!window.desktop) return
+    const result = await window.desktop.pickModel()
+    if (!result.ok) {
+      if ('error' in result) setError(result.error)
+      return
+    }
+    const format = result.file.name.split('.').pop()?.toLowerCase()
+    if (format !== 'glb' && format !== 'gltf' && format !== 'obj' && format !== 'stl') {
+      setError('This file type cannot be used as a model.')
+      return
+    }
+    commit(withSilhouette(projectRef.current, makeSilhouetteReference(result.file.filePath, format)))
+  }, [commit])
 
   const createNew = useCallback(async () => {
     const next = createDefaultProject()
@@ -360,6 +440,22 @@ export function App() {
   const hasSternum = project.product.panels.some((panel) => panel.id === 'strap-sternum')
   const selected = project.product.elements.find((element) => element.id === selectedId) ?? null
   const addable = ELEMENT_KINDS.filter((kind) => placementForKind(kind) === (insideView ? 'inside' : 'outside'))
+  const photo = project.references.photo
+  const silhouette = project.references.silhouette
+  const photoView: PhotoView | null =
+    photo && photoFile && photoFile.filePath === photo.path
+      ? { bytes: photoFile.bytes, name: photo.name, widthCm: photo.widthCm, opacity: photo.opacity }
+      : null
+  const silhouetteView: SilhouetteView | null =
+    silhouette && modelFile && modelFile.filePath === silhouette.path
+      ? {
+          bytes: modelFile.bytes,
+          resources: modelFile.resources,
+          format: silhouette.format,
+          scale: silhouette.scale,
+          opacity: silhouette.opacity,
+        }
+      : null
 
   const editNumber = (patch: ElementPatch) => {
     if (!selected) return
@@ -446,6 +542,125 @@ export function App() {
               {hasSternum ? 'Remove sternum strap' : 'Add sternum strap'}
             </button>
           ) : null}
+          <h2>Reference</h2>
+          <div className="reference-card">
+            <div className="reference-row">
+              <button type="button" onClick={() => void pickPhoto()}>
+                Photo
+              </button>
+              <span className="reference-name">{project.references.photo ? project.references.photo.name : 'No photo'}</span>
+              {project.references.photo ? (
+                <button type="button" onClick={() => commit(withPhoto(projectRef.current, null))}>
+                  Remove
+                </button>
+              ) : null}
+            </div>
+            {project.references.photo ? (
+              <div className="shape-fields">
+                <label>
+                  Width
+                  <input
+                    type="number"
+                    aria-label="Photo width"
+                    step={0.5}
+                    min={5}
+                    max={200}
+                    value={project.references.photo.widthCm}
+                    onFocus={() => {
+                      if (!editOrigin.current) editOrigin.current = projectRef.current
+                    }}
+                    onChange={(event) => {
+                      const value = Number(event.target.value)
+                      if (!Number.isFinite(value)) return
+                      if (!editOrigin.current) editOrigin.current = projectRef.current
+                      live(updatePhoto(projectRef.current, { widthCm: value }))
+                    }}
+                    onBlur={() => finishEdit()}
+                  />
+                </label>
+                <label>
+                  Opacity
+                  <input
+                    type="number"
+                    aria-label="Photo opacity"
+                    step={0.05}
+                    min={0.05}
+                    max={1}
+                    value={project.references.photo.opacity}
+                    onFocus={() => {
+                      if (!editOrigin.current) editOrigin.current = projectRef.current
+                    }}
+                    onChange={(event) => {
+                      const value = Number(event.target.value)
+                      if (!Number.isFinite(value)) return
+                      if (!editOrigin.current) editOrigin.current = projectRef.current
+                      live(updatePhoto(projectRef.current, { opacity: value }))
+                    }}
+                    onBlur={() => finishEdit()}
+                  />
+                </label>
+              </div>
+            ) : null}
+          </div>
+          <div className="reference-card">
+            <div className="reference-row">
+              <button type="button" onClick={() => void pickModel()}>
+                Model
+              </button>
+              <span className="reference-name">{project.references.silhouette ? project.references.silhouette.name : 'No model'}</span>
+              {project.references.silhouette ? (
+                <button type="button" onClick={() => commit(withSilhouette(projectRef.current, null))}>
+                  Remove
+                </button>
+              ) : null}
+            </div>
+            {project.references.silhouette ? (
+              <div className="shape-fields">
+                <label>
+                  Scale
+                  <input
+                    type="number"
+                    aria-label="Model scale"
+                    step={0.1}
+                    min={0.2}
+                    max={5}
+                    value={project.references.silhouette.scale}
+                    onFocus={() => {
+                      if (!editOrigin.current) editOrigin.current = projectRef.current
+                    }}
+                    onChange={(event) => {
+                      const value = Number(event.target.value)
+                      if (!Number.isFinite(value)) return
+                      if (!editOrigin.current) editOrigin.current = projectRef.current
+                      live(updateSilhouette(projectRef.current, { scale: value }))
+                    }}
+                    onBlur={() => finishEdit()}
+                  />
+                </label>
+                <label>
+                  Opacity
+                  <input
+                    type="number"
+                    aria-label="Model opacity"
+                    step={0.05}
+                    min={0.05}
+                    max={1}
+                    value={project.references.silhouette.opacity}
+                    onFocus={() => {
+                      if (!editOrigin.current) editOrigin.current = projectRef.current
+                    }}
+                    onChange={(event) => {
+                      const value = Number(event.target.value)
+                      if (!Number.isFinite(value)) return
+                      if (!editOrigin.current) editOrigin.current = projectRef.current
+                      live(updateSilhouette(projectRef.current, { opacity: value }))
+                    }}
+                    onBlur={() => finishEdit()}
+                  />
+                </label>
+              </div>
+            ) : null}
+          </div>
           <h2>Add item</h2>
           <label className="element-add">
             {insideView ? 'Click an inside wall to place' : 'Click a face to place'}
@@ -526,7 +741,9 @@ export function App() {
           </ul>
         </aside>
         <div className="viewport">
-          {error ? <p className="banner">{error}</p> : null}
+          {error || referenceWarning || decodeWarning ? (
+            <p className="banner">{[error, referenceWarning, decodeWarning].filter((item) => item).join(' ')}</p>
+          ) : null}
           <div className="view-controls">
             <button type="button" aria-pressed={insideView} onClick={() => setInsideView((open) => !open)}>
               {insideView ? 'Outside' : 'Inside'}
@@ -652,6 +869,9 @@ export function App() {
               setSelectedId(id)
               setMenu({ id, x, y })
             }}
+            photo={photoView}
+            silhouette={silhouetteView}
+            onReferenceIssue={setDecodeWarning}
           />
           {menu ? (
             <div className="context-menu" style={{ left: menu.x, top: menu.y }} role="menu" onPointerDown={(event) => event.stopPropagation()}>

@@ -212,6 +212,42 @@ input {
   border-color: var(--accent);
 }
 
+.reference-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.reference-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.reference-row button {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.reference-row button:hover {
+  border-color: var(--accent);
+}
+
+.reference-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 .shape-fields {
   display: grid;
   grid-template-columns: 1fr 76px;

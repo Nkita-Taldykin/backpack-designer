@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 5
+export const SCHEMA_VERSION = 6
 
 export const DEFAULT_WIDTH_CM = 30
 export const DEFAULT_HEIGHT_CM = 45
@@ -49,6 +49,15 @@ export const LAPTOP_SLEEVE_CM = { widthCm: 36, heightCm: 25, depthCm: 2.5 }
 export const MIN_DEPTH_CM = 0.2
 export const MAX_DEPTH_CM = 20
 
+export const PHOTO_WIDTH_MIN_CM = 5
+export const PHOTO_WIDTH_MAX_CM = 200
+export const REFERENCE_OPACITY_MIN = 0.05
+export const REFERENCE_OPACITY_MAX = 1
+export const SILHOUETTE_SCALE_MIN = 0.2
+export const SILHOUETTE_SCALE_MAX = 5
+export const SILHOUETTE_FORMATS = ['glb', 'gltf', 'obj', 'stl'] as const
+export const PHOTO_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp'] as const
+
 export type ProductCategory = (typeof PRODUCT_CATEGORIES)[number]
 export type PanelKind = (typeof PANEL_KINDS)[number]
 export type ShapedKind = 'strap' | 'handle'
@@ -56,6 +65,29 @@ export type ElementKind = (typeof ELEMENT_KINDS)[number]
 export type Attachment = (typeof ATTACHMENTS)[number]
 export type Closure = (typeof CLOSURES)[number]
 export type Placement = (typeof PLACEMENTS)[number]
+export type SilhouetteFormat = (typeof SILHOUETTE_FORMATS)[number]
+
+/** A flat picture behind the product. The file itself stays on disk. */
+export type PhotoReference = {
+  path: string
+  name: string
+  widthCm: number
+  opacity: number
+}
+
+/** A mesh shown as a ghost to trace. The file itself stays on disk. */
+export type SilhouetteReference = {
+  path: string
+  name: string
+  format: SilhouetteFormat
+  scale: number
+  opacity: number
+}
+
+export type ProjectReferences = {
+  photo: PhotoReference | null
+  silhouette: SilhouetteReference | null
+}
 
 export type PointCm = {
   xCm: number
@@ -104,8 +136,9 @@ export type ProductElement = {
 }
 
 /**
- * Schema 5 stores the outer box, flat panels, and fastened elements.
+ * Schema 6 stores the outer box, flat panels, fastened elements, and optional tracing files.
  * Strap and handle panels carry a parametric shape.
+ * Photo and silhouette paths point at the user's own files. The bytes are not copied into the JSON.
  * Body measurements must stay out of this object.
  */
 export type ProjectFile = {
@@ -118,6 +151,7 @@ export type ProjectFile = {
     panels: Panel[]
     elements: ProductElement[]
   }
+  references: ProjectReferences
 }
 
 const TEMPLATE_SIZE: Record<ProductCategory, { widthCm: number; heightCm: number; depthCm: number }> = {
@@ -153,10 +187,88 @@ export function createTemplate(category: ProductCategory): ProjectFile['product'
   }
 }
 
+export function emptyReferences(): ProjectReferences {
+  return { photo: null, silhouette: null }
+}
+
+export function fileBaseName(filePath: string): string {
+  const parts = filePath.split(/[/\\]/)
+  return parts[parts.length - 1] ?? ''
+}
+
+export function fileExtension(filePath: string): string {
+  const base = fileBaseName(filePath)
+  const dot = base.lastIndexOf('.')
+  return dot >= 0 ? base.slice(dot + 1).toLowerCase() : ''
+}
+
+export function clampPhotoWidth(value: number): number {
+  const rounded = Math.round(value * 10) / 10
+  return Math.min(PHOTO_WIDTH_MAX_CM, Math.max(PHOTO_WIDTH_MIN_CM, rounded))
+}
+
+export function clampReferenceOpacity(value: number): number {
+  const rounded = Math.round(value * 100) / 100
+  return Math.min(REFERENCE_OPACITY_MAX, Math.max(REFERENCE_OPACITY_MIN, rounded))
+}
+
+export function clampSilhouetteScale(value: number): number {
+  const rounded = Math.round(value * 100) / 100
+  return Math.min(SILHOUETTE_SCALE_MAX, Math.max(SILHOUETTE_SCALE_MIN, rounded))
+}
+
+export function makePhotoReference(filePath: string, widthCm: number): PhotoReference {
+  return {
+    path: filePath,
+    name: fileBaseName(filePath),
+    widthCm: clampPhotoWidth(widthCm),
+    opacity: 0.45,
+  }
+}
+
+export function makeSilhouetteReference(filePath: string, format: SilhouetteFormat): SilhouetteReference {
+  return {
+    path: filePath,
+    name: fileBaseName(filePath),
+    format,
+    scale: 1,
+    opacity: 0.35,
+  }
+}
+
+export function withPhoto(project: ProjectFile, photo: PhotoReference | null): ProjectFile {
+  return { ...project, references: { ...project.references, photo } }
+}
+
+export function withSilhouette(project: ProjectFile, silhouette: SilhouetteReference | null): ProjectFile {
+  return { ...project, references: { ...project.references, silhouette } }
+}
+
+export function updatePhoto(project: ProjectFile, patch: { widthCm?: number; opacity?: number }): ProjectFile {
+  const photo = project.references.photo
+  if (!photo) return project
+  return withPhoto(project, {
+    ...photo,
+    widthCm: patch.widthCm === undefined ? photo.widthCm : clampPhotoWidth(patch.widthCm),
+    opacity: patch.opacity === undefined ? photo.opacity : clampReferenceOpacity(patch.opacity),
+  })
+}
+
+export function updateSilhouette(project: ProjectFile, patch: { scale?: number; opacity?: number }): ProjectFile {
+  const silhouette = project.references.silhouette
+  if (!silhouette) return project
+  return withSilhouette(project, {
+    ...silhouette,
+    scale: patch.scale === undefined ? silhouette.scale : clampSilhouetteScale(patch.scale),
+    opacity: patch.opacity === undefined ? silhouette.opacity : clampReferenceOpacity(patch.opacity),
+  })
+}
+
 export function createDefaultProject(): ProjectFile {
   return {
     schemaVersion: SCHEMA_VERSION,
     product: createTemplate('backpack'),
+    references: emptyReferences(),
   }
 }
 
@@ -1187,8 +1299,19 @@ function migrateV4ToV5(data: Record<string, unknown>): Record<string, unknown> {
   }
   const elements = Array.isArray(data.product.elements) ? data.product.elements.map(upgradeElement) : []
   return {
-    schemaVersion: SCHEMA_VERSION,
+    schemaVersion: 5,
     product: { ...data.product, elements },
+  }
+}
+
+function migrateV5ToV6(data: Record<string, unknown>): Record<string, unknown> {
+  if (!isRecord(data.product)) {
+    throw new ProjectFileError('This file has no product.')
+  }
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    product: data.product,
+    references: emptyReferences(),
   }
 }
 
@@ -1268,7 +1391,101 @@ function parseCurrent(data: Record<string, unknown>): ProjectFile {
       panels,
       elements,
     },
+    references: readReferences(data.references),
   }
+}
+
+function readReferences(value: unknown): ProjectReferences {
+  if (!isRecord(value)) {
+    throw new ProjectFileError('This file has no reference list.')
+  }
+  return {
+    photo: value.photo === null ? null : readPhoto(value.photo),
+    silhouette: value.silhouette === null ? null : readSilhouette(value.silhouette),
+  }
+}
+
+function readPhoto(value: unknown): PhotoReference {
+  if (!isRecord(value)) {
+    throw new ProjectFileError('This file has an invalid photo reference.')
+  }
+  const path = readReferencePath(value.path, 'Photo path')
+  const name = readReferenceName(value.name, 'Photo name')
+  if (name !== fileBaseName(path)) {
+    throw new ProjectFileError('Photo name must match the file name.')
+  }
+  if (!PHOTO_EXTENSIONS.some((extension) => extension === fileExtension(path))) {
+    throw new ProjectFileError('This file type cannot be used as a photo.')
+  }
+  const widthCm = readFiniteCm(value.widthCm, 'Photo width')
+  if (widthCm < PHOTO_WIDTH_MIN_CM || widthCm > PHOTO_WIDTH_MAX_CM) {
+    throw new ProjectFileError('Photo width must be from 5 to 200 cm.')
+  }
+  return {
+    path,
+    name,
+    widthCm,
+    opacity: readReferenceOpacity(value.opacity, 'Photo opacity'),
+  }
+}
+
+function readSilhouette(value: unknown): SilhouetteReference {
+  if (!isRecord(value)) {
+    throw new ProjectFileError('This file has an invalid model reference.')
+  }
+  const path = readReferencePath(value.path, 'Model path')
+  const name = readReferenceName(value.name, 'Model name')
+  if (name !== fileBaseName(path)) {
+    throw new ProjectFileError('Model name must match the file name.')
+  }
+  const format = fileExtension(path)
+  if (!isSilhouetteFormat(value.format) || value.format !== format) {
+    throw new ProjectFileError('This file type cannot be used as a model.')
+  }
+  const scale = readFiniteCm(value.scale, 'Model scale')
+  if (scale < SILHOUETTE_SCALE_MIN || scale > SILHOUETTE_SCALE_MAX) {
+    throw new ProjectFileError('Model scale must be from 0.2 to 5.')
+  }
+  return {
+    path,
+    name,
+    format: value.format,
+    scale,
+    opacity: readReferenceOpacity(value.opacity, 'Model opacity'),
+  }
+}
+
+function readReferencePath(value: unknown, label: string): string {
+  if (typeof value !== 'string' || value.trim().length === 0 || value.length > 1024 || value.includes('\0')) {
+    throw new ProjectFileError(`${label} must be a file path.`)
+  }
+  return value
+}
+
+function readReferenceName(value: unknown, label: string): string {
+  if (typeof value !== 'string' || value.trim().length === 0 || value.length > 255 || !isPlainFileName(value)) {
+    throw new ProjectFileError(`${label} must be a file name.`)
+  }
+  return value
+}
+
+function isPlainFileName(value: string): boolean {
+  if (value.includes('/') || value.includes('\\')) return false
+  for (let index = 0; index < value.length; index += 1) {
+    if (value.charCodeAt(index) <= 31) return false
+  }
+  return true
+}
+
+function readReferenceOpacity(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < REFERENCE_OPACITY_MIN || value > REFERENCE_OPACITY_MAX) {
+    throw new ProjectFileError(`${label} must be a number from 0.05 to 1.`)
+  }
+  return value
+}
+
+function isSilhouetteFormat(value: unknown): value is SilhouetteFormat {
+  return typeof value === 'string' && SILHOUETTE_FORMATS.some((format) => format === value)
 }
 
 /**
@@ -1295,7 +1512,8 @@ export function migrateProject(raw: unknown): ProjectFile {
 
   const withPanels = version < 2 ? migrateV1(raw) : version < 3 ? migrateV2ToV3(raw) : raw
   const withElements = version < 4 ? migrateV3ToV4(withPanels) : withPanels
-  const current = version < 5 ? migrateV4ToV5(withElements) : withElements
+  const withClosures = version < 5 ? migrateV4ToV5(withElements) : withElements
+  const current = version < 6 ? migrateV5ToV6(withClosures) : withClosures
   return parseCurrent(current)
 }
 

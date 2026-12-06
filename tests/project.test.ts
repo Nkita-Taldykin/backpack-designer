@@ -18,9 +18,16 @@ import {
   setSternumStrap,
   updateElement,
   updatePanelShape,
+  updatePhoto,
+  updateSilhouette,
   volumeLiters,
+  withPhoto,
+  withSilhouette,
+  makePhotoReference,
+  makeSilhouetteReference,
   type PointCm,
 } from '../src/shared/project.ts'
+import { gltfSiblingNames } from '../src/shared/gltfFolder.ts'
 
 function endWidths(contour: PointCm[]): { top: number; bottom: number; mid: number } {
   const minY = Math.min(...contour.map((point) => point.yCm))
@@ -54,7 +61,8 @@ describe('project file', () => {
       note: 'extra fields are ignored',
     })
 
-    assert.equal(loaded.schemaVersion, 5)
+    assert.equal(loaded.schemaVersion, 6)
+    assert.deepEqual(loaded.references, { photo: null, silhouette: null })
     assert.deepEqual(loaded.product.elements, [])
     assert.equal(loaded.product.category, 'backpack')
     assert.equal(loaded.product.widthCm, 28)
@@ -121,7 +129,8 @@ describe('project file', () => {
     })
 
     const strap = loaded.product.panels[1]
-    assert.equal(loaded.schemaVersion, 5)
+    assert.equal(loaded.schemaVersion, 6)
+    assert.deepEqual(loaded.references, { photo: null, silhouette: null })
     assert.deepEqual(loaded.product.elements, [])
     assert.deepEqual(strap.contourCm, contour)
     assert.equal(loaded.product.panels[0].shape, undefined)
@@ -291,7 +300,7 @@ describe('project file', () => {
     assert.equal(added.ok, true)
     if (!added.ok) return
     const loaded = parseProjectJson(JSON.stringify({ schemaVersion: 3, product: added.product }))
-    assert.equal(loaded.schemaVersion, 5)
+    assert.equal(loaded.schemaVersion, 6)
     assert.equal(loaded.product.elements.length, 1)
     assert.equal(loaded.product.elements[0].attachment, 'stitched')
     assert.equal(loaded.product.elements[0].kind, 'patch-pocket')
@@ -399,7 +408,7 @@ describe('project file', () => {
       },
     })
 
-    assert.equal(loaded.schemaVersion, 5)
+    assert.equal(loaded.schemaVersion, 6)
     const [zip, hidden, elastic, key] = loaded.product.elements
     assert.equal(zip.closure, 'zipper')
     assert.equal(zip.placement, 'outside')
@@ -449,7 +458,7 @@ describe('project file', () => {
     if (!saved.ok) return
     assert.equal(saved.product.elements[1].rotationDeg, 10)
     assert.equal(saved.product.elements[1].depthCm, 4.2)
-    const loaded = parseProjectJson(serializeProject({ schemaVersion: 5, product: saved.product }))
+    const loaded = parseProjectJson(JSON.stringify({ schemaVersion: 5, product: saved.product }))
     assert.equal(loaded.product.elements[1].rotationDeg, 10)
     assert.equal(loaded.product.elements[1].depthCm, 4.2)
   })
@@ -481,5 +490,63 @@ describe('project file', () => {
     assert.ok(strapPath[strapPath.length - 1].widthCm > strapPath[0].widthCm)
     assert.ok(strapPath.every((station) => station.thicknessCm > 0 && station.widthCm > 0))
     assert.equal(hardwareStations(backpack.panels[0]), null)
+  })
+
+  it('keeps a photo and a silhouette through save and load', () => {
+    const start = createDefaultProject()
+    const withPicture = withPhoto(start, makePhotoReference('C:\\photos\\side.jpg', start.product.heightCm))
+    const traced = withSilhouette(withPicture, makeSilhouetteReference('C:\\models\\pack.glb', 'glb'))
+    const edited = updateSilhouette(updatePhoto(traced, { widthCm: 40.24, opacity: 0.5 }), { scale: 1.25, opacity: 0.4 })
+    const loaded = parseProjectJson(serializeProject(edited))
+    assert.equal(loaded.schemaVersion, 6)
+    assert.equal(loaded.references.photo?.name, 'side.jpg')
+    assert.equal(loaded.references.photo?.widthCm, 40.2)
+    assert.equal(loaded.references.photo?.opacity, 0.5)
+    assert.equal(loaded.references.silhouette?.format, 'glb')
+    assert.equal(loaded.references.silhouette?.scale, 1.25)
+    assert.deepEqual(loaded.product.panels, start.product.panels)
+    const resized = { ...loaded, product: resizeProduct(loaded.product, { widthCm: 33 }) }
+    assert.equal(resized.references.photo?.path, loaded.references.photo?.path)
+    assert.equal(resized.product.widthCm, 33)
+  })
+
+  it('drops tracing files when an older project opens and refuses bad numbers', () => {
+    const older = migrateProject({
+      schemaVersion: 5,
+      product: createTemplate('bag'),
+      references: { photo: { path: 'C:\\secret.jpg', name: 'secret.jpg', widthCm: 40, opacity: 0.5 } },
+    })
+    assert.equal(older.references.photo, null)
+    assert.equal(older.references.silhouette, null)
+    assert.equal(older.product.category, 'bag')
+    const saved = withPhoto(createDefaultProject(), makePhotoReference('C:\\photos\\side.jpg', 45))
+    const badOpacity = JSON.parse(serializeProject(saved)) as { references: { photo: { opacity: number } } }
+    badOpacity.references.photo.opacity = 0
+    assert.throws(() => migrateProject(badOpacity), /Photo opacity/)
+    const badScale = JSON.parse(serializeProject(withSilhouette(saved, makeSilhouetteReference('C:\\models\\pack.obj', 'obj')))) as {
+      references: { silhouette: { scale: number; format: string } }
+    }
+    badScale.references.silhouette.scale = 9
+    assert.throws(() => migrateProject(badScale), /Model scale/)
+    badScale.references.silhouette.scale = 1
+    badScale.references.silhouette.format = 'fbx'
+    assert.throws(() => migrateProject(badScale), /cannot be used as a model/)
+  })
+
+  it('reads only glTF files that sit in the same folder', () => {
+    const listed = gltfSiblingNames(
+      JSON.stringify({
+        buffers: [{ uri: 'pack.bin' }, { uri: 'data:application/octet-stream,AA==' }],
+        images: [{ uri: 'cloth.png' }, {}],
+      }),
+    )
+    assert.equal(listed.ok, true)
+    if (!listed.ok) return
+    assert.deepEqual(listed.names, ['pack.bin', 'cloth.png'])
+    assert.equal(gltfSiblingNames(JSON.stringify({ buffers: [{ uri: '../secret.bin' }] })).ok, false)
+    assert.equal(gltfSiblingNames(JSON.stringify({ buffers: [{ uri: 'https://example.com/a.bin' }] })).ok, false)
+    assert.equal(gltfSiblingNames(JSON.stringify({ images: [{ uri: 'C:/models/a.png' }] })).ok, false)
+    assert.equal(gltfSiblingNames(JSON.stringify({ buffers: [{ uri: '%2e%2e%2fsecret.bin' }] })).ok, false)
+    assert.equal(gltfSiblingNames('{').ok, false)
   })
 })

@@ -23,6 +23,7 @@ import {
 } from '../../../shared/project'
 import { ClosureMesh } from './closureMesh'
 import { fabricTexture } from './fabric'
+import { ReferenceLayer, type PhotoView, type SilhouetteView } from './references'
 import { VolumePiece } from './volumeHardware'
 
 type Axis = 'x' | 'y' | 'z'
@@ -43,6 +44,9 @@ export type SceneProps = {
   onSelect: (id: string | null) => void
   onTransform: (id: string, patch: ElementPatch) => void
   onContextMenu: (id: string, clientX: number, clientY: number) => void
+  photo: PhotoView | null
+  silhouette: SilhouetteView | null
+  onReferenceIssue: (message: string | null) => void
 }
 
 const AXIS: Record<Axis, Vector3> = {
@@ -638,7 +642,7 @@ function ProductFaces({
   onSelect,
   onTransform,
   onContextMenu,
-}: Omit<SceneProps, 'theme' | 'onWidth' | 'onHeight' | 'onDepth'>) {
+}: Omit<SceneProps, 'theme' | 'onWidth' | 'onHeight' | 'onDepth' | 'photo' | 'silhouette' | 'onReferenceIssue'>) {
   const { widthCm, heightCm, depthCm } = project.product
   const specs = faceSpecs(widthCm, heightCm, depthCm)
   const [hoveredId, setHoveredId] = useState<string | null>(null)
@@ -747,6 +751,9 @@ function BackpackModel({
   onSelect,
   onTransform,
   onContextMenu,
+  photo,
+  silhouette,
+  onReferenceIssue,
 }: Omit<SceneProps, 'theme'>) {
   const [dragging, setDragging] = useState(false)
   const { widthCm, heightCm, depthCm, panels } = project.product
@@ -786,6 +793,14 @@ function BackpackModel({
           onSelect={onSelect}
           onTransform={onTransform}
           onContextMenu={onContextMenu}
+        />
+        <ReferenceLayer
+          photo={photo}
+          silhouette={silhouette}
+          widthCm={widthCm}
+          heightCm={heightCm}
+          depthCm={depthCm}
+          onIssue={onReferenceIssue}
         />
         <FlapLid project={project} hidden={insideView} />
         {hardware.map((panel) => (

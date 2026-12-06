@@ -6,6 +6,9 @@ const desktop: DesktopApi = {
   saveProject: (content, saveAs) => ipcRenderer.invoke('project:save', content, saveAs),
   setPath: (filePath) => ipcRenderer.invoke('project:set-path', filePath),
   setTitle: (title) => ipcRenderer.invoke('window:set-title', title),
+  pickPhoto: () => ipcRenderer.invoke('reference:pick-photo'),
+  pickModel: () => ipcRenderer.invoke('reference:pick-model'),
+  readReference: (kind, filePath) => ipcRenderer.invoke('reference:read', kind, filePath),
   onMenuAction: (callback) => {
     const listener = (_event: IpcRendererEvent, action: MenuAction) => {
       callback(action)
