@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  contourSizeCm,
   createDefaultProject,
+  createTemplate,
   parseProjectJson,
   ProjectFileError,
+  resizeProduct,
   serializeProject,
   volumeLiters,
+  type ProductCategory,
   type ProjectFile,
 } from '../../shared/project'
 import { BackpackScene } from './scene/BackpackScene'
@@ -18,6 +22,12 @@ function fileName(filePath: string): string {
 function formatCm(value: number): string {
   return value.toFixed(1)
 }
+
+const TEMPLATES: { id: ProductCategory; label: string }[] = [
+  { id: 'backpack', label: 'Backpack' },
+  { id: 'bag', label: 'Bag' },
+  { id: 'toiletry-kit', label: 'Toiletry kit' },
+]
 
 export function App() {
   const [project, setProject] = useState<ProjectFile>(() => createDefaultProject())
@@ -154,22 +164,58 @@ export function App() {
           ))}
         </div>
       </header>
-      <div className="viewport">
-        {error ? <p className="banner">{error}</p> : null}
-        <BackpackScene
-          project={project}
-          theme={resolvedTheme}
-          onWidth={(width) =>
-            setProject((current) => ({ ...current, product: { ...current.product, widthCm: width } }))
-          }
-          onHeight={(height) =>
-            setProject((current) => ({ ...current, product: { ...current.product, heightCm: height } }))
-          }
-          onDepth={(depth) =>
-            setProject((current) => ({ ...current, product: { ...current.product, depthCm: depth } }))
-          }
-        />
-        <p className="hint">Drag the colored arrows. Left mouse rotates the view, wheel zooms.</p>
+      <div className="workspace">
+        <aside className="panels">
+          <div className="templates" role="group" aria-label="Template">
+            {TEMPLATES.map((template) => (
+              <button
+                key={template.id}
+                type="button"
+                aria-pressed={project.product.category === template.id}
+                onClick={() => {
+                  setProject((current) => ({ ...current, product: createTemplate(template.id) }))
+                  setError(null)
+                }}
+              >
+                {template.label}
+              </button>
+            ))}
+          </div>
+          <h2>Panels</h2>
+          <ul className="panel-list">
+            {project.product.panels.map((panel) => {
+              const size = contourSizeCm(panel.contourCm)
+              return (
+                <li key={panel.id}>
+                  <strong>{panel.name}</strong>
+                  <span>
+                    {formatCm(size.widthCm)} × {formatCm(size.heightCm)} cm
+                  </span>
+                  <span>
+                    {panel.material} · {formatCm(panel.thicknessCm)} cm thick · {formatCm(panel.seamAllowanceCm)} cm seam
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+        </aside>
+        <div className="viewport">
+          {error ? <p className="banner">{error}</p> : null}
+          <BackpackScene
+            project={project}
+            theme={resolvedTheme}
+            onWidth={(width) =>
+              setProject((current) => ({ ...current, product: resizeProduct(current.product, { widthCm: width }) }))
+            }
+            onHeight={(height) =>
+              setProject((current) => ({ ...current, product: resizeProduct(current.product, { heightCm: height }) }))
+            }
+            onDepth={(depth) =>
+              setProject((current) => ({ ...current, product: resizeProduct(current.product, { depthCm: depth }) }))
+            }
+          />
+          <p className="hint">Drag the colored arrows. Left mouse rotates the view, wheel zooms.</p>
+        </div>
       </div>
       {aboutOpen ? (
         <div className="backdrop" onClick={() => setAboutOpen(false)}>

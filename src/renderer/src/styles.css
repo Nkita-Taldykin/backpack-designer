@@ -131,6 +131,73 @@ input {
   border-color: var(--accent);
 }
 
+.workspace {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.panels {
+  width: 280px;
+  flex: none;
+  overflow: auto;
+  padding: 12px 14px;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+
+.panels h2 {
+  margin: 14px 0 8px;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.templates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.templates button {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.templates button[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.templates button:hover {
+  border-color: var(--accent);
+}
+
+.panel-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.panel-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.panel-list span {
+  color: var(--muted);
+}
+
 .viewport {
   position: relative;
   flex: 1;

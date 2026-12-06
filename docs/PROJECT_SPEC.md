@@ -97,3 +97,47 @@ Schema version 1. Body measurements are not part of this file.
 ```
 
 Volume in liters is width × height × depth in centimeters, divided by 1000. Handle dragging is limited to about 5–80 cm. Files outside that range still load if the numbers are positive, so Save and Open stay exact.
+
+## STAGE 2 PROJECT FILE
+
+Schema version 2. A version 1 file still opens. Its width, height and depth stay exactly as stored, the category stays backpack, and flat panels are added from the backpack template. Body measurements are still not part of this file.
+
+A product has a category (`backpack`, `bag`, or `toiletry-kit`), the outer box in centimeters, and panels. Each panel has an id, a kind (`front`, `back`, `side`, `bottom`, `top`, `flap`, `strap`, `handle`), a name, a contour in centimeters (at least three points), a material name, thickness in centimeters, and seam allowance in centimeters.
+
+```json
+{
+  "schemaVersion": 2,
+  "product": {
+    "category": "backpack",
+    "widthCm": 30,
+    "heightCm": 45,
+    "depthCm": 18,
+    "panels": [
+      {
+        "id": "front",
+        "kind": "front",
+        "name": "Front",
+        "contourCm": [
+          { "xCm": 0, "yCm": 0 },
+          { "xCm": 30, "yCm": 0 },
+          { "xCm": 30, "yCm": 45 },
+          { "xCm": 0, "yCm": 45 }
+        ],
+        "material": "nylon",
+        "thicknessCm": 0.1,
+        "seamAllowanceCm": 1
+      }
+    ]
+  }
+}
+```
+
+Templates set the usual outer size and rebuild rectangular panels:
+
+- Backpack: 30 × 45 × 18 cm. Front, back, two sides, bottom, top, flap, two straps, one handle. Material nylon.
+- Bag: 36 × 30 × 14 cm. Front, back, two sides, bottom, two handles. No top, flap, or straps. Material polyester.
+- Toiletry kit: 22 × 12 × 8 cm. Front, back, two sides, bottom, top, flap, one handle. No straps. Material nylon.
+
+Thickness is 0.1 cm and seam allowance is 1 cm. The flap height is the depth plus a quarter of the height. A strap is 5 cm wide and 1.5 times the height. Dragging the box handles rebuilds these panels. Opening a version 2 file does not rebuild them, so an edited contour stays as saved.
+
+Volume in liters is still width × height × depth in centimeters, divided by 1000.

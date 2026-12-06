@@ -55,6 +55,14 @@ function isAllowedNavigation(url: string): boolean {
   return url.startsWith('file:') || url.startsWith('http://localhost') || url.startsWith('http://127.0.0.1')
 }
 
+function windowIcon(): string | undefined {
+  const candidates = [
+    path.join(process.cwd(), 'build/icon.ico'),
+    path.join(app.getAppPath(), 'build/icon.ico'),
+  ]
+  return candidates.find((file) => existsSync(file))
+}
+
 function createWindow(): void {
   const window = new BrowserWindow({
     width: 1100,
@@ -64,6 +72,7 @@ function createWindow(): void {
     show: false,
     title: 'Backpack Designer',
     backgroundColor: '#1a1c1e',
+    icon: windowIcon(),
     webPreferences: {
       preload: preloadScript(),
       contextIsolation: true,
