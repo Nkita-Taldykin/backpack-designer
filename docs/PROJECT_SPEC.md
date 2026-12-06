@@ -141,3 +141,97 @@ Templates set the usual outer size and rebuild rectangular panels:
 Thickness is 0.1 cm and seam allowance is 1 cm. The flap height is the depth plus a quarter of the height. A strap is 5 cm wide and 1.5 times the height. Dragging the box handles rebuilds these panels. Opening a version 2 file does not rebuild them, so an edited contour stays as saved.
 
 Volume in liters is still width × height × depth in centimeters, divided by 1000.
+
+## STRAP AND HANDLE SHAPES
+
+Schema version 3. A version 1 file still opens as a backpack and receives the current backpack panels, including shaped straps. A version 2 file still opens with the same box and the same saved contour. Strap and handle panels gain a shape that matches that contour: length and both widths from the contour box, curve 0, padding 0.4 cm for a strap and 0.2 cm for a handle. The saved outline is not replaced. Other panels do not gain a shape. Body measurements are still not part of this file.
+
+A strap or handle panel keeps every version 2 field and adds `shape`:
+
+- `lengthCm` — length of the piece, greater than 0
+- `widthTopCm` — width at the upper end, greater than 0
+- `widthBottomCm` — width at the lower end, greater than 0
+- `curvature` — 0 is straight, 1 is the full curve
+- `paddingCm` — padding thickness, 0 or greater
+
+The contour is the flat outline in centimeters. A strap contour is a ribbon, wider at one end when the widths differ, and bent into an S when curvature is above 0. A handle contour is a short loop, open along the bottom edge. Seam allowance stays on the panel.
+
+Dragging the box handles or choosing a template rebuilds panels from these rules. An optional sternum strap is not part of the rebuild; the user adds or removes it.
+
+- Backpack: 30 × 45 × 18 cm. Front, back, two sides, bottom, top, flap, two S-shaped shoulder straps (6 cm at the top, 3.5 cm at the bottom, length 1.5 times the height, padding 0.8 cm), one top handle loop. Material nylon. Sternum strap is off until the user adds it.
+- Bag: 36 × 30 × 14 cm. Front, back, two sides, bottom, one straight shoulder strap (equal widths, curve 0, length 2.2 times the height), two handle loops. No top, flap, or padded S straps. Material polyester.
+- Toiletry kit: 22 × 12 × 8 cm. Front, back, two sides, bottom, top, flap, one small hanging loop. No shoulder strap. Material nylon.
+
+The contour in the example is shortened. A saved file stores the full outline.
+
+## STAGE 3 — ELEMENTS
+
+Schema version 4. Older files still open. Their box, panels, and strap shapes stay as they were, and the element list starts empty. Body measurements are still not part of this file.
+
+An element is fastened to one panel. It is not a pattern panel. Each element has an id, a kind, a name, the panel id, an attachment, and a rectangle on that panel in centimeters (`xCm`, `yCm` is the lower-left corner, then `widthCm` and `heightCm`).
+
+Kinds: `patch-pocket`, `internal-pocket`, `zippered-pocket`, `hidden-pocket`, `zipper`, `organizer`, `carabiner-loop`, `shoe-bag`, `laptop-sleeve`, `cable-elastics`, `key-tab`.
+
+Attachment: `stitched`, `zipper`, `velcro`, `snap`, `carabiner`.
+
+Two elements on the same panel may touch but must not overlap. A file that overlaps, or that points at a missing panel, does not open. Positions snap to 0.5 cm. Choosing a template starts from an empty element list. Dragging the box keeps an element when its panel still exists and the rectangle still fits; otherwise that element is dropped.
+
+Undo and redo apply to edits in the window. The history is not stored in the file.
+
+```json
+{
+  "schemaVersion": 4,
+  "product": {
+    "category": "backpack",
+    "widthCm": 30,
+    "heightCm": 45,
+    "depthCm": 18,
+    "panels": [],
+    "elements": [
+      {
+        "id": "element-1",
+        "kind": "patch-pocket",
+        "name": "Patch pocket",
+        "panelId": "front",
+        "attachment": "stitched",
+        "xCm": 4,
+        "yCm": 8,
+        "widthCm": 12,
+        "heightCm": 14
+      }
+    ]
+  }
+}
+```
+
+The panels array in a real file is never empty. It is empty here only to keep the example short.
+
+```json
+{
+  "schemaVersion": 3,
+  "product": {
+    "category": "backpack",
+    "widthCm": 30,
+    "heightCm": 45,
+    "depthCm": 18,
+    "panels": [
+      {
+        "id": "strap-left",
+        "kind": "strap",
+        "name": "Left strap",
+        "contourCm": [{ "xCm": 0, "yCm": 0 }],
+        "material": "nylon",
+        "thicknessCm": 0.1,
+        "seamAllowanceCm": 1,
+        "shape": {
+          "lengthCm": 67.5,
+          "widthTopCm": 6,
+          "widthBottomCm": 3.5,
+          "curvature": 0.65,
+          "paddingCm": 0.8
+        }
+      }
+    ]
+  }
+}
+```

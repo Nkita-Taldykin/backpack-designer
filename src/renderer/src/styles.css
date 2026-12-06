@@ -138,7 +138,7 @@ input {
 }
 
 .panels {
-  width: 280px;
+  width: 300px;
   flex: none;
   overflow: auto;
   padding: 12px 14px;
@@ -196,6 +196,111 @@ input {
 
 .panel-list span {
   color: var(--muted);
+}
+
+.sternum-button {
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.sternum-button:hover {
+  border-color: var(--accent);
+}
+
+.shape-fields {
+  display: grid;
+  grid-template-columns: 1fr 76px;
+  gap: 4px 8px;
+  align-items: center;
+  margin-top: 6px;
+}
+
+.shape-fields label {
+  display: contents;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.shape-fields input,
+.shape-fields select,
+.element-add select {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 3px 6px;
+  font: inherit;
+}
+
+.element-add {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.panel-list li[data-selected='true'] {
+  background: var(--bg);
+  margin: 0 -6px;
+  padding: 6px;
+  border-radius: 8px;
+}
+
+.item-name {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 650;
+  text-align: left;
+  padding: 0;
+  cursor: pointer;
+}
+
+.item-delete {
+  grid-column: 1 / -1;
+  justify-self: start;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.empty-items {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.front-toggle {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  z-index: 2;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.front-toggle[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.file-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .viewport {
