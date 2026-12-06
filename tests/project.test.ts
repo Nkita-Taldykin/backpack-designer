@@ -7,6 +7,7 @@ import {
   duplicateElement,
   hardwareStations,
   contourSizeCm,
+  SCHEMA_VERSION,
   createDefaultProject,
   createTemplate,
   migrateProject,
@@ -15,6 +16,7 @@ import {
   resizeProduct,
   serializeProject,
   setElementLocked,
+  setElementSurface,
   setSternumStrap,
   updateElement,
   updatePanelShape,
@@ -28,6 +30,57 @@ import {
   type PointCm,
 } from '../src/shared/project.ts'
 import { gltfSiblingNames } from '../src/shared/gltfFolder.ts'
+import { checkFit, defaultFit } from '../src/shared/fit.ts'
+import { estimateMaterials } from '../src/shared/materials.ts'
+import { measureModelVolume, shellVolumeLiters, type TriangleCm } from '../src/shared/meshVolume.ts'
+
+function boxTriangles(size: number): TriangleCm[] {
+  const h = size / 2
+  const corners: [number, number, number][] = [
+    [-h, -h, -h],
+    [h, -h, -h],
+    [h, h, -h],
+    [-h, h, -h],
+    [-h, -h, h],
+    [h, -h, h],
+    [h, h, h],
+    [-h, h, h],
+  ]
+  const quads = [
+    [1, 2, 6, 5],
+    [4, 7, 3, 0],
+    [3, 7, 6, 2],
+    [4, 0, 1, 5],
+    [5, 6, 7, 4],
+    [0, 3, 2, 1],
+  ]
+  const triangles: TriangleCm[] = []
+  for (const quad of quads) {
+    const [a, b, c, d] = quad.map((index) => corners[index])
+    triangles.push(outward(a, b, c), outward(a, c, d))
+  }
+  return triangles
+}
+
+function outward(
+  a: [number, number, number] | undefined,
+  b: [number, number, number] | undefined,
+  c: [number, number, number] | undefined,
+): TriangleCm {
+  if (!a || !b || !c) return { ax: 0, ay: 0, az: 0, bx: 0, by: 0, bz: 0, cx: 0, cy: 0, cz: 0 }
+  const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+  const ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]]
+  const nx = ab[1] * ac[2] - ab[2] * ac[1]
+  const ny = ab[2] * ac[0] - ab[0] * ac[2]
+  const nz = ab[0] * ac[1] - ab[1] * ac[0]
+  const mx = (a[0] + b[0] + c[0]) / 3
+  const my = (a[1] + b[1] + c[1]) / 3
+  const mz = (a[2] + b[2] + c[2]) / 3
+  const flip = nx * mx + ny * my + nz * mz < 0
+  const p = flip ? c : b
+  const q = flip ? b : c
+  return { ax: a[0], ay: a[1], az: a[2], bx: p[0], by: p[1], bz: p[2], cx: q[0], cy: q[1], cz: q[2] }
+}
 
 function endWidths(contour: PointCm[]): { top: number; bottom: number; mid: number } {
   const minY = Math.min(...contour.map((point) => point.yCm))
@@ -61,7 +114,7 @@ describe('project file', () => {
       note: 'extra fields are ignored',
     })
 
-    assert.equal(loaded.schemaVersion, 6)
+    assert.equal(loaded.schemaVersion, SCHEMA_VERSION)
     assert.deepEqual(loaded.references, { photo: null, silhouette: null })
     assert.deepEqual(loaded.product.elements, [])
     assert.equal(loaded.product.category, 'backpack')
@@ -129,7 +182,7 @@ describe('project file', () => {
     })
 
     const strap = loaded.product.panels[1]
-    assert.equal(loaded.schemaVersion, 6)
+    assert.equal(loaded.schemaVersion, SCHEMA_VERSION)
     assert.deepEqual(loaded.references, { photo: null, silhouette: null })
     assert.deepEqual(loaded.product.elements, [])
     assert.deepEqual(strap.contourCm, contour)
@@ -262,6 +315,12 @@ describe('project file', () => {
     const removed = setSternumStrap(withSternum, false)
     assert.equal(removed.panels.some((item) => item.id === 'strap-sternum'), false)
     assert.equal(setSternumStrap(createTemplate('bag'), true).panels.some((item) => item.kind === 'strap' && item.id === 'strap-sternum'), false)
+    const sternum = withSternum.panels.find((item) => item.id === 'strap-sternum')
+    assert.ok(sternum?.mountHeightCm && sternum.mountHeightCm > 2)
+    const resized = resizeProduct(withSternum, { widthCm: 34 })
+    assert.equal(resized.panels.find((item) => item.id === 'strap-sternum')?.mountHeightCm, sternum?.mountHeightCm)
+    const reloaded = parseProjectJson(JSON.stringify({ schemaVersion: 6, product: withSternum }))
+    assert.equal(reloaded.product.panels.find((item) => item.id === 'strap-sternum')?.mountHeightCm, sternum?.mountHeightCm)
   })
 
   it('rebuilds a strap contour when its shape changes', () => {
@@ -300,7 +359,7 @@ describe('project file', () => {
     assert.equal(added.ok, true)
     if (!added.ok) return
     const loaded = parseProjectJson(JSON.stringify({ schemaVersion: 3, product: added.product }))
-    assert.equal(loaded.schemaVersion, 6)
+    assert.equal(loaded.schemaVersion, SCHEMA_VERSION)
     assert.equal(loaded.product.elements.length, 1)
     assert.equal(loaded.product.elements[0].attachment, 'stitched')
     assert.equal(loaded.product.elements[0].kind, 'patch-pocket')
@@ -408,7 +467,7 @@ describe('project file', () => {
       },
     })
 
-    assert.equal(loaded.schemaVersion, 6)
+    assert.equal(loaded.schemaVersion, SCHEMA_VERSION)
     const [zip, hidden, elastic, key] = loaded.product.elements
     assert.equal(zip.closure, 'zipper')
     assert.equal(zip.placement, 'outside')
@@ -498,10 +557,13 @@ describe('project file', () => {
     const traced = withSilhouette(withPicture, makeSilhouetteReference('C:\\models\\pack.glb', 'glb'))
     const edited = updateSilhouette(updatePhoto(traced, { widthCm: 40.24, opacity: 0.5 }), { scale: 1.25, opacity: 0.4 })
     const loaded = parseProjectJson(serializeProject(edited))
-    assert.equal(loaded.schemaVersion, 6)
+    assert.equal(loaded.schemaVersion, SCHEMA_VERSION)
     assert.equal(loaded.references.photo?.name, 'side.jpg')
     assert.equal(loaded.references.photo?.widthCm, 40.2)
     assert.equal(loaded.references.photo?.opacity, 0.5)
+    assert.equal(loaded.references.photo?.yCm, 0)
+    assert.equal(loaded.references.photo?.rotationDeg, 0)
+    assert.ok((loaded.references.photo?.xCm ?? 0) < 0)
     assert.equal(loaded.references.silhouette?.format, 'glb')
     assert.equal(loaded.references.silhouette?.scale, 1.25)
     assert.deepEqual(loaded.product.panels, start.product.panels)
@@ -518,6 +580,17 @@ describe('project file', () => {
     })
     assert.equal(older.references.photo, null)
     assert.equal(older.references.silhouette, null)
+    const posed = migrateProject({
+      schemaVersion: 6,
+      product: createTemplate('backpack'),
+      references: {
+        photo: { path: 'C:\\photos\\side.jpg', name: 'side.jpg', widthCm: 40, opacity: 0.5 },
+        silhouette: null,
+      },
+    })
+    assert.equal(posed.schemaVersion, SCHEMA_VERSION)
+    assert.equal(posed.references.photo?.rotationDeg, 0)
+    assert.ok((posed.references.photo?.xCm ?? 0) < 0)
     assert.equal(older.product.category, 'bag')
     const saved = withPhoto(createDefaultProject(), makePhotoReference('C:\\photos\\side.jpg', 45))
     const badOpacity = JSON.parse(serializeProject(saved)) as { references: { photo: { opacity: number } } }
@@ -531,6 +604,75 @@ describe('project file', () => {
     badScale.references.silhouette.scale = 1
     badScale.references.silhouette.format = 'fbx'
     assert.throws(() => migrateProject(badScale), /cannot be used as a model/)
+  })
+
+  it('keeps an imported model as a path and can switch it to the product', () => {
+    const start = withSilhouette(createDefaultProject(), makeSilhouetteReference('C:\\models\\pack.glb', 'glb'))
+    assert.equal(start.references.silhouette?.role, 'trace')
+    assert.deepEqual(start.references.silhouette?.parts, [])
+    const used = updateSilhouette(start, { role: 'product' })
+    const loaded = parseProjectJson(serializeProject(used))
+    assert.equal(loaded.references.silhouette?.role, 'product')
+    assert.equal(loaded.references.silhouette?.path, 'C:\\models\\pack.glb')
+    const older = migrateProject({
+      schemaVersion: 7,
+      product: createTemplate('bag'),
+      references: {
+        photo: null,
+        silhouette: {
+          path: 'C:\\models\\pack.obj',
+          name: 'pack.obj',
+          format: 'obj',
+          scale: 1,
+          opacity: 0.35,
+        },
+      },
+    })
+    assert.equal(older.references.silhouette?.role, 'trace')
+    assert.deepEqual(older.references.silhouette?.parts, [])
+    const pocket = addElement(createTemplate('backpack'), { kind: 'patch-pocket', panelId: 'front', xCm: 4, yCm: 4 })
+    assert.equal(pocket.ok, true)
+    if (!pocket.ok) return
+    const id = pocket.product.elements[0].id
+    const placed = setElementSurface(pocket.product, id, { partId: 'Body#1', u: 0.1, v: 0.2, w: 0.3, nx: 0, ny: 0, nz: 1 })
+    const saved = parseProjectJson(
+      JSON.stringify({ schemaVersion: SCHEMA_VERSION, product: placed, references: { photo: null, silhouette: null }, fit: defaultFit() }),
+    )
+    assert.equal(saved.product.elements[0].surface?.partId, 'Body#1')
+    assert.equal(saved.product.elements[0].panelId, 'front')
+  })
+
+  it('measures a closed box from its surface and an open sheet from the outer box', () => {
+    const box = boxTriangles(10)
+    assert.ok(Math.abs(shellVolumeLiters(box) - 1) < 0.02)
+    const closed = measureModelVolume(box, 10, 10, 10)
+    assert.equal(closed.method, 'shell')
+    const sheet: TriangleCm[] = [
+      { ax: 0, ay: 0, az: 0, bx: 10, by: 0, bz: 0, cx: 0, cy: 10, cz: 0 },
+    ]
+    const open = measureModelVolume(sheet, 10, 10, 10)
+    assert.equal(open.method, 'box')
+    assert.equal(open.liters, 1)
+  })
+
+  it('opens an older file with an empty fit list and checks a laptop', () => {
+    const loaded = migrateProject({
+      schemaVersion: 8,
+      product: createTemplate('backpack'),
+      references: { photo: null, silhouette: null },
+    })
+    assert.equal(loaded.schemaVersion, SCHEMA_VERSION)
+    assert.deepEqual(loaded.fit.items, [])
+    const space = { name: 'the whole product', lengthCm: 30, widthCm: 18, heightCm: 45 }
+    const laptop = checkFit({ lengthCm: 36, widthCm: 25, heightCm: 2, weightKg: 1.8 }, space, loaded.fit, 0)
+    assert.equal(laptop.verdict, 'Fits freely')
+    const huge = checkFit({ lengthCm: 90, widthCm: 90, heightCm: 90, weightKg: 1 }, space, loaded.fit, 0)
+    assert.equal(huge.verdict, 'Does not fit')
+    const heavy = checkFit({ lengthCm: 10, widthCm: 10, heightCm: 10, weightKg: 20 }, space, loaded.fit, 0)
+    assert.equal(heavy.verdict, 'Overloaded')
+    const estimate = estimateMaterials(loaded.product.panels, [])
+    assert.ok(estimate.weightKg > 0)
+    assert.ok(estimate.lines.some((line) => line.id === 'nylon'))
   })
 
   it('reads only glTF files that sit in the same folder', () => {

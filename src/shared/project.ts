@@ -1,4 +1,7 @@
-export const SCHEMA_VERSION = 6
+import { defaultFit, type FitItem, type FitSettings } from './fit.ts'
+import { materialById } from './materials.ts'
+
+export const SCHEMA_VERSION = 9
 
 export const DEFAULT_WIDTH_CM = 30
 export const DEFAULT_HEIGHT_CM = 45
@@ -51,11 +54,17 @@ export const MAX_DEPTH_CM = 20
 
 export const PHOTO_WIDTH_MIN_CM = 5
 export const PHOTO_WIDTH_MAX_CM = 200
+export const PHOTO_OFFSET_MAX_CM = 400
+export const MOUNT_MIN_CM = 2
+export const MOUNT_MAX_CM = 80
 export const REFERENCE_OPACITY_MIN = 0.05
 export const REFERENCE_OPACITY_MAX = 1
 export const SILHOUETTE_SCALE_MIN = 0.2
 export const SILHOUETTE_SCALE_MAX = 5
 export const SILHOUETTE_FORMATS = ['glb', 'gltf', 'obj', 'stl'] as const
+export const MODEL_ROLES = ['trace', 'product'] as const
+export const PART_SCALE_MIN = 0.2
+export const PART_SCALE_MAX = 5
 export const PHOTO_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp'] as const
 
 export type ProductCategory = (typeof PRODUCT_CATEGORIES)[number]
@@ -66,13 +75,43 @@ export type Attachment = (typeof ATTACHMENTS)[number]
 export type Closure = (typeof CLOSURES)[number]
 export type Placement = (typeof PLACEMENTS)[number]
 export type SilhouetteFormat = (typeof SILHOUETTE_FORMATS)[number]
+export type ModelRole = (typeof MODEL_ROLES)[number]
 
-/** A flat picture behind the product. The file itself stays on disk. */
+/** A saved nudge for one mesh inside an imported file. The file on disk is not changed. */
+export type MeshPartEdit = {
+  id: string
+  hidden: boolean
+  deleted: boolean
+  xCm: number
+  yCm: number
+  zCm: number
+  scale: number
+}
+
+/**
+ * A point on the imported model, as a fraction of the current width, height, and depth.
+ * The same item also keeps a panel so the box view still has a place for it.
+ */
+export type SurfaceAnchor = {
+  partId: string
+  u: number
+  v: number
+  w: number
+  nx: number
+  ny: number
+  nz: number
+}
+
+/** A flat picture facing the camera. The file itself stays on disk. */
 export type PhotoReference = {
   path: string
   name: string
   widthCm: number
   opacity: number
+  xCm: number
+  yCm: number
+  zCm: number
+  rotationDeg: number
 }
 
 /** A mesh shown as a ghost to trace. The file itself stays on disk. */
@@ -82,6 +121,8 @@ export type SilhouetteReference = {
   format: SilhouetteFormat
   scale: number
   opacity: number
+  role: ModelRole
+  parts: MeshPartEdit[]
 }
 
 export type ProjectReferences = {
@@ -112,6 +153,19 @@ export type Panel = {
   thicknessCm: number
   seamAllowanceCm: number
   shape?: PanelShape
+  /** Distance down the shoulder straps. Only the sternum strap uses this. */
+  mountHeightCm?: number
+}
+
+export type HardwarePatch = Partial<PanelShape> & { mountHeightCm?: number }
+
+export type PhotoPatch = {
+  widthCm?: number
+  opacity?: number
+  xCm?: number
+  yCm?: number
+  zCm?: number
+  rotationDeg?: number
 }
 
 /**
@@ -133,6 +187,7 @@ export type ProductElement = {
   depthCm: number
   rotationDeg: number
   locked: boolean
+  surface?: SurfaceAnchor
 }
 
 /**
@@ -152,7 +207,10 @@ export type ProjectFile = {
     elements: ProductElement[]
   }
   references: ProjectReferences
+  fit: FitSettings
 }
+
+export type { FitItem, FitSettings }
 
 const TEMPLATE_SIZE: Record<ProductCategory, { widthCm: number; heightCm: number; depthCm: number }> = {
   backpack: { widthCm: DEFAULT_WIDTH_CM, heightCm: DEFAULT_HEIGHT_CM, depthCm: DEFAULT_DEPTH_CM },
@@ -207,6 +265,26 @@ export function clampPhotoWidth(value: number): number {
   return Math.min(PHOTO_WIDTH_MAX_CM, Math.max(PHOTO_WIDTH_MIN_CM, rounded))
 }
 
+export function clampPhotoOffset(value: number): number {
+  const rounded = Math.round(value * 10) / 10
+  return Math.min(PHOTO_OFFSET_MAX_CM, Math.max(-PHOTO_OFFSET_MAX_CM, rounded))
+}
+
+export function clampPhotoRotation(value: number): number {
+  const rounded = Math.round(value)
+  return Math.min(180, Math.max(-180, rounded))
+}
+
+export function clampMountHeight(value: number): number {
+  const rounded = Math.round(value * 10) / 10
+  return Math.min(MOUNT_MAX_CM, Math.max(MOUNT_MIN_CM, rounded))
+}
+
+/** Puts the photo just to the left of the box so it is not hidden behind a wall. */
+export function photoBesideX(productWidthCm: number, photoWidthCm: number): number {
+  return roundCm(-(productWidthCm / 2 + photoWidthCm / 2 + 8))
+}
+
 export function clampReferenceOpacity(value: number): number {
   const rounded = Math.round(value * 100) / 100
   return Math.min(REFERENCE_OPACITY_MAX, Math.max(REFERENCE_OPACITY_MIN, rounded))
@@ -217,12 +295,17 @@ export function clampSilhouetteScale(value: number): number {
   return Math.min(SILHOUETTE_SCALE_MAX, Math.max(SILHOUETTE_SCALE_MIN, rounded))
 }
 
-export function makePhotoReference(filePath: string, widthCm: number): PhotoReference {
+export function makePhotoReference(filePath: string, widthCm: number, productWidthCm = DEFAULT_WIDTH_CM): PhotoReference {
+  const photoWidth = clampPhotoWidth(widthCm)
   return {
     path: filePath,
     name: fileBaseName(filePath),
-    widthCm: clampPhotoWidth(widthCm),
+    widthCm: photoWidth,
     opacity: 0.45,
+    xCm: photoBesideX(productWidthCm, photoWidth),
+    yCm: 0,
+    zCm: 0,
+    rotationDeg: 0,
   }
 }
 
@@ -233,6 +316,8 @@ export function makeSilhouetteReference(filePath: string, format: SilhouetteForm
     format,
     scale: 1,
     opacity: 0.35,
+    role: 'trace',
+    parts: [],
   }
 }
 
@@ -244,24 +329,102 @@ export function withSilhouette(project: ProjectFile, silhouette: SilhouetteRefer
   return { ...project, references: { ...project.references, silhouette } }
 }
 
-export function updatePhoto(project: ProjectFile, patch: { widthCm?: number; opacity?: number }): ProjectFile {
+export function updatePhoto(project: ProjectFile, patch: PhotoPatch): ProjectFile {
   const photo = project.references.photo
   if (!photo) return project
   return withPhoto(project, {
     ...photo,
     widthCm: patch.widthCm === undefined ? photo.widthCm : clampPhotoWidth(patch.widthCm),
     opacity: patch.opacity === undefined ? photo.opacity : clampReferenceOpacity(patch.opacity),
+    xCm: patch.xCm === undefined ? photo.xCm : clampPhotoOffset(patch.xCm),
+    yCm: patch.yCm === undefined ? photo.yCm : clampPhotoOffset(patch.yCm),
+    zCm: patch.zCm === undefined ? photo.zCm : clampPhotoOffset(patch.zCm),
+    rotationDeg: patch.rotationDeg === undefined ? photo.rotationDeg : clampPhotoRotation(patch.rotationDeg),
   })
 }
 
-export function updateSilhouette(project: ProjectFile, patch: { scale?: number; opacity?: number }): ProjectFile {
+export function updateSilhouette(
+  project: ProjectFile,
+  patch: { scale?: number; opacity?: number; role?: ModelRole },
+): ProjectFile {
   const silhouette = project.references.silhouette
   if (!silhouette) return project
   return withSilhouette(project, {
     ...silhouette,
     scale: patch.scale === undefined ? silhouette.scale : clampSilhouetteScale(patch.scale),
     opacity: patch.opacity === undefined ? silhouette.opacity : clampReferenceOpacity(patch.opacity),
+    role: patch.role ?? silhouette.role,
   })
+}
+
+export function updateModelPart(project: ProjectFile, partId: string, patch: Partial<MeshPartEdit>): ProjectFile {
+  const silhouette = project.references.silhouette
+  if (!silhouette) return project
+  const current = silhouette.parts.find((item) => item.id === partId) ?? emptyPart(partId)
+  const next = clampPart({ ...current, ...patch, id: partId })
+  const parts = silhouette.parts.some((item) => item.id === partId)
+    ? silhouette.parts.map((item) => (item.id === partId ? next : item))
+    : [...silhouette.parts, next]
+  return withSilhouette(project, { ...silhouette, parts })
+}
+
+export function setPanelMaterial(product: ProjectFile['product'], panelId: string, materialId: string): ProjectFile['product'] {
+  const info = materialById(materialId)
+  if (!MATERIALS_IDS.has(materialId)) return product
+  return {
+    ...product,
+    panels: product.panels.map((item) =>
+      item.id === panelId ? { ...item, material: info.id, thicknessCm: info.thicknessCm } : item,
+    ),
+  }
+}
+
+export function updateFit(project: ProjectFile, patch: Partial<Omit<FitSettings, 'items'>>): ProjectFile {
+  const fit = clampFit({ ...project.fit, ...patch, items: project.fit.items })
+  return { ...project, fit }
+}
+
+export function addFitItem(project: ProjectFile, item: FitItem): ProjectFile {
+  return { ...project, fit: { ...project.fit, items: [...project.fit.items, clampFitItem(item)] } }
+}
+
+export function removeFitItem(project: ProjectFile, itemId: string): ProjectFile {
+  return { ...project, fit: { ...project.fit, items: project.fit.items.filter((item) => item.id !== itemId) } }
+}
+
+export function setElementSurface(
+  product: ProjectFile['product'],
+  elementId: string,
+  surface: SurfaceAnchor | null,
+): ProjectFile['product'] {
+  return {
+    ...product,
+    elements: product.elements.map((item) => {
+      if (item.id !== elementId || item.locked) return item
+      if (!surface) {
+        const next = { ...item }
+        delete next.surface
+        return next
+      }
+      return { ...item, surface }
+    }),
+  }
+}
+
+function emptyPart(id: string): MeshPartEdit {
+  return { id, hidden: false, deleted: false, xCm: 0, yCm: 0, zCm: 0, scale: 1 }
+}
+
+function clampPart(part: MeshPartEdit): MeshPartEdit {
+  return {
+    id: part.id,
+    hidden: part.hidden,
+    deleted: part.deleted,
+    xCm: clampPhotoOffset(part.xCm),
+    yCm: clampPhotoOffset(part.yCm),
+    zCm: clampPhotoOffset(part.zCm),
+    scale: Math.min(PART_SCALE_MAX, Math.max(PART_SCALE_MIN, Math.round(part.scale * 100) / 100)),
+  }
 }
 
 export function createDefaultProject(): ProjectFile {
@@ -269,6 +432,7 @@ export function createDefaultProject(): ProjectFile {
     schemaVersion: SCHEMA_VERSION,
     product: createTemplate('backpack'),
     references: emptyReferences(),
+    fit: defaultFit(),
   }
 }
 
@@ -284,6 +448,11 @@ export function resizeProduct(
   const heightCm = next.heightCm ?? product.heightCm
   const depthCm = next.depthCm ?? product.depthCm
   const panels = buildPanels(product.category, widthCm, heightCm, depthCm)
+  const sternum = product.panels.find((item) => item.id === 'strap-sternum')
+  if (sternum && product.category === 'backpack') {
+    const handleAt = panels.findIndex((item) => item.kind === 'handle')
+    panels.splice(handleAt === -1 ? panels.length : handleAt, 0, sternum)
+  }
   return {
     category: product.category,
     widthCm,
@@ -328,6 +497,20 @@ export function updatePanelShape(
   }
 }
 
+export function updateHardware(
+  product: ProjectFile['product'],
+  panelId: string,
+  patch: HardwarePatch,
+): ProjectFile['product'] {
+  const shaped = updatePanelShape(product, panelId, patch)
+  if (patch.mountHeightCm === undefined || panelId !== 'strap-sternum') return shaped
+  const mountHeightCm = clampMountHeight(patch.mountHeightCm)
+  return {
+    ...shaped,
+    panels: shaped.panels.map((item) => (item.id === panelId ? { ...item, mountHeightCm } : item)),
+  }
+}
+
 export function setSternumStrap(product: ProjectFile['product'], enabled: boolean): ProjectFile['product'] {
   if (product.category !== 'backpack') return product
   const without = product.panels.filter((item) => item.id !== 'strap-sternum')
@@ -345,6 +528,7 @@ export function setSternumStrap(product: ProjectFile['product'], enabled: boolea
       paddingCm: 0.25,
     },
     product.panels[0]?.material ?? 'nylon',
+    clampMountHeight(product.heightCm * 0.38),
   )
   const handleAt = without.findIndex((item) => item.kind === 'handle')
   const panels = [...without]
@@ -553,6 +737,7 @@ export function duplicateElement(product: ProjectFile['product'], elementId: str
   if (!current || !panel) return { ok: false, message: 'That item is no longer on a panel.' }
   const size = contourSizeCm(panel.contourCm)
   const copyBase: ProductElement = { ...current, id: nextElementId(product.elements), locked: false }
+  delete copyBase.surface
   for (let ring = 1; ring <= 40; ring += 1) {
     const shift = ring * 0.5
     const spots = [
@@ -825,7 +1010,14 @@ function panel(
   }
 }
 
-function shapedPanel(id: string, kind: ShapedKind, name: string, shape: PanelShape, material: string): Panel {
+function shapedPanel(
+  id: string,
+  kind: ShapedKind,
+  name: string,
+  shape: PanelShape,
+  material: string,
+  mountHeightCm?: number,
+): Panel {
   const clamped = clampShape(shape)
   return {
     id,
@@ -836,6 +1028,7 @@ function shapedPanel(id: string, kind: ShapedKind, name: string, shape: PanelSha
     thicknessCm: THICKNESS_CM,
     seamAllowanceCm: SEAM_ALLOWANCE_CM,
     shape: clamped,
+    ...(mountHeightCm === undefined ? {} : { mountHeightCm }),
   }
 }
 
@@ -1101,6 +1294,14 @@ function readContour(value: unknown, id: string): PointCm[] {
   return value.map((point, index) => readPoint(point, `Panel ${id} point ${index + 1}`))
 }
 
+function readMountHeight(value: unknown, label: string): number {
+  const height = readFiniteCm(value, label)
+  if (height < MOUNT_MIN_CM || height > MOUNT_MAX_CM) {
+    throw new ProjectFileError(`${label} must be from ${MOUNT_MIN_CM} to ${MOUNT_MAX_CM} cm.`)
+  }
+  return height
+}
+
 function readShape(value: unknown, id: string): PanelShape {
   if (!isRecord(value)) {
     throw new ProjectFileError(`Panel ${id} needs a shape with length, widths, curve, and padding.`)
@@ -1137,6 +1338,10 @@ function readPanel(value: unknown, seen: Set<string>): Panel {
   }
   if (value.kind === 'strap' || value.kind === 'handle') {
     panelItem.shape = readShape(value.shape, id)
+  }
+  if (id === 'strap-sternum') {
+    panelItem.mountHeightCm =
+      value.mountHeightCm === undefined ? 18 : readMountHeight(value.mountHeightCm, `Panel ${id} mount height`)
   }
   return panelItem
 }
@@ -1196,6 +1401,7 @@ function readElement(value: unknown, seen: Set<string>, panels: Panel[]): Produc
     depthCm: readDimension(value.depthCm, `Element ${id} depth`),
     rotationDeg,
     locked: value.locked,
+    ...(value.surface === undefined || value.surface === null ? {} : { surface: readSurface(value.surface, id) }),
   }
   const panel = panels.find((item) => item.id === panelId)
   if (!panel || !fitsPanel(contourSizeCm(panel.contourCm), element)) {
@@ -1309,9 +1515,75 @@ function migrateV5ToV6(data: Record<string, unknown>): Record<string, unknown> {
     throw new ProjectFileError('This file has no product.')
   }
   return {
-    schemaVersion: SCHEMA_VERSION,
+    schemaVersion: 6,
     product: data.product,
     references: emptyReferences(),
+  }
+}
+
+function migrateV6ToV7(data: Record<string, unknown>): Record<string, unknown> {
+  if (!isRecord(data.product)) {
+    throw new ProjectFileError('This file has no product.')
+  }
+  const product = data.product
+  const references = isRecord(data.references) ? data.references : emptyReferences()
+  const photo = upgradePhoto(references.photo, product)
+  const panels = Array.isArray(product.panels)
+    ? product.panels.map((item) => {
+        if (!isRecord(item) || item.id !== 'strap-sternum' || typeof item.mountHeightCm === 'number') return item
+        const heightCm = typeof product.heightCm === 'number' ? product.heightCm : DEFAULT_HEIGHT_CM
+        return { ...item, mountHeightCm: clampMountHeight(heightCm * 0.38) }
+      })
+    : product.panels
+  return {
+    schemaVersion: 7,
+    product: { ...product, panels },
+    references: { ...references, photo: photo ?? null, silhouette: references.silhouette ?? null },
+  }
+}
+
+function migrateV7ToV8(data: Record<string, unknown>): Record<string, unknown> {
+  if (!isRecord(data.product)) {
+    throw new ProjectFileError('This file has no product.')
+  }
+  const references = isRecord(data.references) ? { ...data.references } : emptyReferences()
+  if (isRecord(references.silhouette)) {
+    references.silhouette = {
+      ...references.silhouette,
+      role: references.silhouette.role === 'product' ? 'product' : 'trace',
+      parts: Array.isArray(references.silhouette.parts) ? references.silhouette.parts : [],
+    }
+  }
+  return {
+    schemaVersion: 8,
+    product: data.product,
+    references,
+  }
+}
+
+function migrateV8ToV9(data: Record<string, unknown>): Record<string, unknown> {
+  if (!isRecord(data.product)) {
+    throw new ProjectFileError('This file has no product.')
+  }
+  return {
+    schemaVersion: 9,
+    product: data.product,
+    references: isRecord(data.references) ? data.references : emptyReferences(),
+    fit: isRecord(data.fit) ? data.fit : defaultFit(),
+  }
+}
+
+function upgradePhoto(value: unknown, product: Record<string, unknown>): unknown {
+  if (!isRecord(value)) return value
+  if (typeof value.xCm === 'number' && typeof value.yCm === 'number' && typeof value.zCm === 'number') return value
+  const productWidth = typeof product.widthCm === 'number' ? product.widthCm : DEFAULT_WIDTH_CM
+  const photoWidth = typeof value.widthCm === 'number' ? value.widthCm : 45
+  return {
+    ...value,
+    xCm: photoBesideX(productWidth, photoWidth),
+    yCm: 0,
+    zCm: 0,
+    rotationDeg: typeof value.rotationDeg === 'number' ? value.rotationDeg : 0,
   }
 }
 
@@ -1392,7 +1664,70 @@ function parseCurrent(data: Record<string, unknown>): ProjectFile {
       elements,
     },
     references: readReferences(data.references),
+    fit: readFit(data.fit),
   }
+}
+
+const MATERIALS_IDS = new Set(['nylon', 'waterproof-nylon', 'polyester', 'cordura', 'leather'])
+
+function clampFitItem(item: FitItem): FitItem {
+  return {
+    id: item.id,
+    name: item.name,
+    lengthCm: Math.min(200, Math.max(0.5, item.lengthCm)),
+    widthCm: Math.min(200, Math.max(0.5, item.widthCm)),
+    heightCm: Math.min(200, Math.max(0.5, item.heightCm)),
+    weightKg: Math.min(50, Math.max(0, item.weightKg)),
+    space: item.space,
+  }
+}
+
+function clampFit(fit: FitSettings): FitSettings {
+  const freeRatio = Math.min(1.2, Math.max(0.5, fit.freeRatio))
+  const tightRatio = Math.min(1.3, Math.max(freeRatio, fit.tightRatio))
+  const zipRatio = Math.min(1.5, Math.max(tightRatio, fit.zipRatio))
+  return {
+    freeRatio: Math.round(freeRatio * 100) / 100,
+    tightRatio: Math.round(tightRatio * 100) / 100,
+    zipRatio: Math.round(zipRatio * 100) / 100,
+    maxWeightKg: Math.min(80, Math.max(0.5, fit.maxWeightKg)),
+    items: fit.items,
+  }
+}
+
+function readFit(value: unknown): FitSettings {
+  if (!isRecord(value) || !Array.isArray(value.items)) {
+    throw new ProjectFileError('This file has no fit check.')
+  }
+  const seen = new Set<string>()
+  const items = value.items.map((item) => {
+    if (!isRecord(item)) throw new ProjectFileError('A fit item in this file is not an object.')
+    const id = readName(item.id, 'Fit item id')
+    if (seen.has(id)) throw new ProjectFileError(`Fit item ${id} is listed twice.`)
+    seen.add(id)
+    return {
+      id,
+      name: readName(item.name, `Fit item ${id} name`),
+      lengthCm: readDimension(item.lengthCm, `Fit item ${id} length`),
+      widthCm: readDimension(item.widthCm, `Fit item ${id} width`),
+      heightCm: readDimension(item.heightCm, `Fit item ${id} height`),
+      weightKg: readNonNegativeCm(item.weightKg, `Fit item ${id} weight`),
+      space: readName(item.space, `Fit item ${id} space`),
+    }
+  })
+  if (typeof value.freeRatio !== 'number' || typeof value.tightRatio !== 'number' || typeof value.zipRatio !== 'number') {
+    throw new ProjectFileError('Fit thresholds must be numbers.')
+  }
+  if (typeof value.maxWeightKg !== 'number') {
+    throw new ProjectFileError('The weight limit must be a number.')
+  }
+  return clampFit({
+    freeRatio: value.freeRatio,
+    tightRatio: value.tightRatio,
+    zipRatio: value.zipRatio,
+    maxWeightKg: value.maxWeightKg,
+    items,
+  })
 }
 
 function readReferences(value: unknown): ProjectReferences {
@@ -1426,7 +1761,27 @@ function readPhoto(value: unknown): PhotoReference {
     name,
     widthCm,
     opacity: readReferenceOpacity(value.opacity, 'Photo opacity'),
+    xCm: readPhotoOffset(value.xCm, 'Photo x'),
+    yCm: readPhotoOffset(value.yCm, 'Photo y'),
+    zCm: readPhotoOffset(value.zCm, 'Photo z'),
+    rotationDeg: readPhotoRotation(value.rotationDeg),
   }
+}
+
+function readPhotoOffset(value: unknown, label: string): number {
+  const offset = readFiniteCm(value, label)
+  if (Math.abs(offset) > PHOTO_OFFSET_MAX_CM) {
+    throw new ProjectFileError(`${label} must stay within ${PHOTO_OFFSET_MAX_CM} cm of the product.`)
+  }
+  return offset
+}
+
+function readPhotoRotation(value: unknown): number {
+  const rotation = readFiniteCm(value, 'Photo rotation')
+  if (rotation < -180 || rotation > 180) {
+    throw new ProjectFileError('Photo rotation must be from -180 to 180 degrees.')
+  }
+  return rotation
 }
 
 function readSilhouette(value: unknown): SilhouetteReference {
@@ -1446,13 +1801,79 @@ function readSilhouette(value: unknown): SilhouetteReference {
   if (scale < SILHOUETTE_SCALE_MIN || scale > SILHOUETTE_SCALE_MAX) {
     throw new ProjectFileError('Model scale must be from 0.2 to 5.')
   }
+  if (!isModelRole(value.role)) {
+    throw new ProjectFileError('This model has an unknown role.')
+  }
+  if (!Array.isArray(value.parts)) {
+    throw new ProjectFileError('This model has no part list.')
+  }
+  const seenParts = new Set<string>()
   return {
     path,
     name,
     format: value.format,
     scale,
     opacity: readReferenceOpacity(value.opacity, 'Model opacity'),
+    role: value.role,
+    parts: value.parts.map((item) => readPart(item, seenParts)),
   }
+}
+
+function isModelRole(value: unknown): value is ModelRole {
+  return typeof value === 'string' && MODEL_ROLES.some((role) => role === value)
+}
+
+function readPart(value: unknown, seen: Set<string>): MeshPartEdit {
+  if (!isRecord(value)) {
+    throw new ProjectFileError('A model part in this file is not an object.')
+  }
+  const id = readName(value.id, 'Model part id')
+  if (id.length > 200) {
+    throw new ProjectFileError('A model part id is too long.')
+  }
+  if (seen.has(id)) {
+    throw new ProjectFileError(`Model part ${id} is listed twice.`)
+  }
+  seen.add(id)
+  if (typeof value.hidden !== 'boolean' || typeof value.deleted !== 'boolean') {
+    throw new ProjectFileError(`Model part ${id} needs hidden and deleted flags.`)
+  }
+  const scale = readFiniteCm(value.scale, `Model part ${id} scale`)
+  if (scale < PART_SCALE_MIN || scale > PART_SCALE_MAX) {
+    throw new ProjectFileError(`Model part ${id} scale must be from ${PART_SCALE_MIN} to ${PART_SCALE_MAX}.`)
+  }
+  return {
+    id,
+    hidden: value.hidden,
+    deleted: value.deleted,
+    xCm: readPhotoOffset(value.xCm, `Model part ${id} x`),
+    yCm: readPhotoOffset(value.yCm, `Model part ${id} y`),
+    zCm: readPhotoOffset(value.zCm, `Model part ${id} z`),
+    scale,
+  }
+}
+
+function readSurface(value: unknown, id: string): SurfaceAnchor {
+  if (!isRecord(value)) {
+    throw new ProjectFileError(`Element ${id} has an invalid surface point.`)
+  }
+  const anchor = {
+    partId: readName(value.partId, `Element ${id} surface part`),
+    u: readFiniteCm(value.u, `Element ${id} surface u`),
+    v: readFiniteCm(value.v, `Element ${id} surface v`),
+    w: readFiniteCm(value.w, `Element ${id} surface w`),
+    nx: readFiniteCm(value.nx, `Element ${id} surface normal`),
+    ny: readFiniteCm(value.ny, `Element ${id} surface normal`),
+    nz: readFiniteCm(value.nz, `Element ${id} surface normal`),
+  }
+  if ([anchor.u, anchor.v, anchor.w].some((item) => Math.abs(item) > 5)) {
+    throw new ProjectFileError(`Element ${id} surface point is outside the model.`)
+  }
+  const length = Math.hypot(anchor.nx, anchor.ny, anchor.nz)
+  if (length < 1e-4) {
+    throw new ProjectFileError(`Element ${id} surface normal is missing.`)
+  }
+  return { ...anchor, nx: anchor.nx / length, ny: anchor.ny / length, nz: anchor.nz / length }
 }
 
 function readReferencePath(value: unknown, label: string): string {
@@ -1513,7 +1934,10 @@ export function migrateProject(raw: unknown): ProjectFile {
   const withPanels = version < 2 ? migrateV1(raw) : version < 3 ? migrateV2ToV3(raw) : raw
   const withElements = version < 4 ? migrateV3ToV4(withPanels) : withPanels
   const withClosures = version < 5 ? migrateV4ToV5(withElements) : withElements
-  const current = version < 6 ? migrateV5ToV6(withClosures) : withClosures
+  const withReferences = version < 6 ? migrateV5ToV6(withClosures) : withClosures
+  const withPhotoPose = version < 7 ? migrateV6ToV7(withReferences) : withReferences
+  const withModel = version < 8 ? migrateV7ToV8(withPhotoPose) : withPhotoPose
+  const current = version < 9 ? migrateV8ToV9(withModel) : withModel
   return parseCurrent(current)
 }
 

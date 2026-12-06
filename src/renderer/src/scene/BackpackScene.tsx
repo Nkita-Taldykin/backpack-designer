@@ -1,7 +1,8 @@
-import { Edges, Html, OrbitControls, RoundedBox } from '@react-three/drei'
+import { Edges, OrbitControls, RoundedBox } from '@react-three/drei'
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
+  CanvasTexture,
   Euler,
   Matrix4,
   Object3D,
@@ -18,12 +19,16 @@ import {
   contourSizeCm,
   type ElementKind,
   type ElementPatch,
+  type HardwarePatch,
+  type MeshPartEdit,
+  type PhotoPatch,
   type ProductElement,
   type ProjectFile,
 } from '../../../shared/project'
 import { ClosureMesh } from './closureMesh'
 import { fabricTexture } from './fabric'
-import { ReferenceLayer, type PhotoView, type SilhouetteView } from './references'
+import type { VolumeReport } from '../../../shared/meshVolume'
+import { ReferenceLayer, type ModelPartInfo, type PhotoView, type SilhouetteView, type SurfacePick } from './references'
 import { VolumePiece } from './volumeHardware'
 
 type Axis = 'x' | 'y' | 'z'
@@ -34,6 +39,7 @@ export type SceneProps = {
   theme: 'light' | 'dark'
   insideView: boolean
   preview: boolean
+  animate: boolean
   placeKind: ElementKind | null
   selectedId: string | null
   onWidth: (cm: number) => void
@@ -43,7 +49,16 @@ export type SceneProps = {
   onPlace: (panelId: string, xCm: number, yCm: number) => void
   onSelect: (id: string | null) => void
   onTransform: (id: string, patch: ElementPatch) => void
+  onHardware: (id: string, patch: HardwarePatch) => void
   onContextMenu: (id: string, clientX: number, clientY: number) => void
+  onPhotoChange: (patch: PhotoPatch) => void
+  productBody: boolean
+  onParts: (parts: ModelPartInfo[]) => void
+  onVolume: (report: VolumeReport | null) => void
+  onPick: (pick: SurfacePick) => void
+  onSelectPart: (id: string | null) => void
+  onPartChange: (id: string, patch: Partial<MeshPartEdit>) => void
+  onSurface: (id: string, next: { u: number; v: number; w: number }) => void
   photo: PhotoView | null
   silhouette: SilhouetteView | null
   onReferenceIssue: (message: string | null) => void
@@ -68,6 +83,32 @@ function alongAxis(axis: Axis, distance: number): [number, number, number] {
   if (axis === 'x') return [distance, 0, 0]
   if (axis === 'z') return [0, 0, distance]
   return [0, distance, 0]
+}
+
+function labelAnchor(axis: Axis): [number, number, number] {
+  if (axis === 'x') return [14, 3.4, 0]
+  if (axis === 'z') return [3.6, 3.4, 14]
+  return [3.6, 14, 0]
+}
+
+function labelTexture(text: string): CanvasTexture {
+  const canvas = document.createElement('canvas')
+  canvas.width = 512
+  canvas.height = 128
+  const context = canvas.getContext('2d')
+  if (!context) return new CanvasTexture(canvas)
+  context.clearRect(0, 0, canvas.width, canvas.height)
+  context.fillStyle = 'rgba(247, 243, 234, 0.96)'
+  context.beginPath()
+  context.roundRect(8, 16, 496, 96, 18)
+  context.fill()
+  context.fillStyle = '#1c1915'
+  context.font = '600 58px Segoe UI, sans-serif'
+  context.textBaseline = 'middle'
+  context.fillText(text, 28, 64)
+  const texture = new CanvasTexture(canvas)
+  texture.needsUpdate = true
+  return texture
 }
 
 type HandleProps = {
@@ -154,10 +195,18 @@ function AxisHandle({ axis, label, color, position, sizeCm, onChange, onDragChan
         <cylinderGeometry args={[1.6, 1.6, 11, 8]} />
         <meshStandardMaterial transparent opacity={0} depthWrite={false} />
       </mesh>
-      <Html position={alongAxis(axis, 11)} distanceFactor={48} style={{ pointerEvents: 'none' }}>
-        <span className="handle-label">{label}</span>
-      </Html>
+      <AxisLabel text={`${label} ${sizeCm.toFixed(1)} cm`} position={labelAnchor(axis)} />
     </group>
+  )
+}
+
+function AxisLabel({ text, position }: { text: string; position: [number, number, number] }) {
+  const texture = useMemo(() => labelTexture(text), [text])
+  useEffect(() => () => texture.dispose(), [texture])
+  return (
+    <sprite position={position} scale={[12.5, 3.1, 1]} renderOrder={10}>
+      <spriteMaterial map={texture} transparent depthTest={false} depthWrite={false} />
+    </sprite>
   )
 }
 
@@ -272,7 +321,32 @@ function signY(name: HandleName): number {
   return 0
 }
 
-function HangBag({ preview, width, hang }: { preview: boolean; width: number; hang: number }) {
+function pushBag(point: Vector3, widthCm: number, heightCm: number, depthCm: number): void {
+  const hx = widthCm / 2
+  const hy = heightCm / 2
+  const hz = depthCm / 2
+  if (Math.abs(point.x) >= hx || Math.abs(point.y) >= hy || Math.abs(point.z) >= hz) return
+  const dx = hx - Math.abs(point.x)
+  const dy = hy - Math.abs(point.y)
+  const dz = hz - Math.abs(point.z)
+  if (dx <= dy && dx <= dz) point.x = Math.sign(point.x || 1) * (hx + 0.8)
+  else if (dy <= dz) point.y = Math.sign(point.y || 1) * (hy + 0.8)
+  else point.z = Math.sign(point.z || 1) * (hz + 0.8)
+}
+
+function HangBag({
+  preview,
+  animate,
+  width,
+  hang,
+  body,
+}: {
+  preview: boolean
+  animate: boolean
+  width: number
+  hang: number
+  body: { widthCm: number; heightCm: number; depthCm: number }
+}) {
   const ref = useRef<Group>(null)
   const rest = useMemo(() => new Vector3(0, -hang, 1.5), [hang])
   const live = useRef(new Vector3())
@@ -283,17 +357,47 @@ function HangBag({ preview, width, hang }: { preview: boolean; width: number; ha
   const velocity = useRef(new Vector3())
   const spring = useRef(new Vector3())
   const parentQuat = useRef(new Quaternion())
-  const { camera } = useThree()
+  const grabbed = useRef(false)
+  const grabPlane = useRef(new Plane())
+  const grabHit = useRef(new Vector3())
+  const grabRay = useRef(new Raycaster())
+  const grabPointer = useRef(new Vector2())
+  const { camera, gl } = useThree()
 
   useLayoutEffect(() => {
     live.current.copy(rest)
     prior.current.copy(rest)
   }, [rest])
 
+  useEffect(() => {
+    const element = gl.domElement
+    const onMove = (event: PointerEvent) => {
+      if (!grabbed.current) return
+      const rect = element.getBoundingClientRect()
+      grabPointer.current.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
+      grabPointer.current.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
+      grabRay.current.setFromCamera(grabPointer.current, camera)
+      const point = grabRay.current.ray.intersectPlane(grabPlane.current, grabHit.current)
+      const node = ref.current
+      if (!point || !node?.parent) return
+      node.parent.worldToLocal(point)
+      live.current.copy(point)
+    }
+    const onUp = () => {
+      grabbed.current = false
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    return () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+    }
+  }, [camera, gl])
+
   useFrame((_, delta) => {
     const node = ref.current
     if (!node) return
-    if (!preview) {
+    if (!preview || !animate) {
       node.position.copy(rest)
       live.current.copy(rest)
       prior.current.copy(rest)
@@ -314,19 +418,44 @@ function HangBag({ preview, width, hang }: { preview: boolean; width: number; ha
       impulse.current.applyQuaternion(parentQuat.current.invert())
     }
     const pos = live.current
+    if (grabbed.current) {
+      prior.current.copy(pos)
+      node.position.copy(pos)
+      return
+    }
     velocity.current.copy(pos).sub(prior.current).multiplyScalar(0.8)
     prior.current.copy(pos)
     pos.add(velocity.current)
     spring.current.copy(rest).sub(pos).multiplyScalar(7 * dt)
     pos.add(spring.current)
     pos.addScaledVector(impulse.current, -0.5)
-    pos.y -= 16 * dt
-    if (pos.distanceTo(rest) > 5) pos.lerp(rest, 0.4)
+    pos.y -= 22 * dt * dt
+    pos.lerp(rest, 0.02)
+    if (node.parent) {
+      const world = node.parent.localToWorld(pos.clone())
+      const local = world.clone()
+      local.y -= body.heightCm / 2
+      pushBag(local, body.widthCm, body.heightCm, body.depthCm)
+      local.y += body.heightCm / 2
+      node.parent.worldToLocal(local)
+      pos.copy(local)
+    }
     node.position.copy(pos)
   })
 
   return (
-    <group ref={ref} position={rest}>
+    <group
+      ref={ref}
+      position={rest}
+      onPointerDown={(event) => {
+        if (!preview || !animate || event.button !== 0) return
+        event.stopPropagation()
+        const view = new Vector3()
+        camera.getWorldDirection(view)
+        grabPlane.current.setFromNormalAndCoplanarPoint(view.negate(), event.point)
+        grabbed.current = true
+      }}
+    >
       <mesh castShadow position={[0, -2.4, 0]}>
         <boxGeometry args={[Math.max(width, 5), 5.2, 3.3]} />
         <meshStandardMaterial color="#8d6a3a" roughness={0.76} map={fabricTexture('weave')} />
@@ -350,6 +479,7 @@ function TransformHandles({
   outward,
   onDragChange,
   onTransform,
+  keepPlace,
 }: {
   element: ProductElement
   face: FaceSpec
@@ -357,6 +487,7 @@ function TransformHandles({
   outward: number
   onDragChange: (dragging: boolean) => void
   onTransform: (id: string, patch: ElementPatch) => void
+  keepPlace?: boolean
 }) {
   const { camera, gl } = useThree()
   const drag = useRef<HandleName | null>(null)
@@ -413,7 +544,12 @@ function TransformHandles({
         x: anchor.x + axisX.x * sx * (width / 2) + axisY.x * sy * (height / 2),
         y: anchor.y + axisX.y * sx * (width / 2) + axisY.y * sy * (height / 2),
       }
-      onTransformRef.current(element.id, { xCm: center.x - width / 2, yCm: center.y - height / 2, widthCm: width, heightCm: height })
+      onTransformRef.current(
+        element.id,
+        keepPlace
+          ? { widthCm: width, heightCm: height }
+          : { xCm: center.x - width / 2, yCm: center.y - height / 2, widthCm: width, heightCm: height },
+      )
     }
     const onUp = () => {
       if (!drag.current) return
@@ -426,7 +562,7 @@ function TransformHandles({
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
     }
-  }, [boxHeightCm, camera, element.id, face, gl, outward])
+  }, [boxHeightCm, camera, element.id, face, gl, keepPlace, outward])
 
   const begin = (name: HandleName) => (event: ThreeEvent<PointerEvent>) => {
     event.stopPropagation()
@@ -498,11 +634,15 @@ function ElementMesh({
   selected,
   hovered,
   preview,
+  animate,
   onDragChange,
   onSelect,
   onTransform,
   onHover,
   onContextMenu,
+  onSurface,
+  boxWidthCm,
+  boxDepthCm,
 }: {
   element: ProductElement
   face: FaceSpec
@@ -510,11 +650,15 @@ function ElementMesh({
   selected: boolean
   hovered: boolean
   preview: boolean
+  animate: boolean
   onDragChange: (dragging: boolean) => void
   onSelect: (id: string) => void
   onTransform: (id: string, patch: ElementPatch) => void
   onHover: (id: string | null) => void
   onContextMenu: (id: string, clientX: number, clientY: number) => void
+  onSurface?: (next: { u: number; v: number; w: number }) => void
+  boxWidthCm?: number
+  boxDepthCm?: number
 }) {
   const { camera, gl } = useThree()
   const dragging = useRef(false)
@@ -525,9 +669,12 @@ function ElementMesh({
   const hit = useRef(new Vector3())
   const onTransformRef = useRef(onTransform)
   const onDragRef = useRef(onDragChange)
+  const onSurfaceRef = useRef(onSurface)
   onTransformRef.current = onTransform
   onDragRef.current = onDragChange
+  onSurfaceRef.current = onSurface
   const outward = element.placement === 'inside' ? -1 : 1
+  const surfaceStart = useRef({ u: 0, v: 0, w: 0, point: new Vector3() })
 
   useEffect(() => {
     const elementNode = gl.domElement
@@ -539,6 +686,15 @@ function ElementMesh({
       raycaster.current.setFromCamera(pointer.current, camera)
       const point = raycaster.current.ray.intersectPlane(plane.current, hit.current)
       if (!point) return
+      if (onSurfaceRef.current && element.surface && boxWidthCm && boxDepthCm) {
+        const delta = point.clone().sub(surfaceStart.current.point)
+        onSurfaceRef.current({
+          u: surfaceStart.current.u + delta.x / boxWidthCm,
+          v: surfaceStart.current.v + delta.y / boxHeightCm,
+          w: surfaceStart.current.w + delta.z / boxDepthCm,
+        })
+        return
+      }
       const panel = panelPoint(point, face, boxHeightCm)
       onTransformRef.current(element.id, { xCm: panel.x - offset.current.x, yCm: panel.y - offset.current.y })
     }
@@ -553,13 +709,22 @@ function ElementMesh({
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('pointerup', onUp)
     }
-  }, [boxHeightCm, camera, element.id, face, gl])
+  }, [boxDepthCm, boxHeightCm, boxWidthCm, camera, element.id, element.surface, face, gl])
 
   const onPointerDown = (event: ThreeEvent<PointerEvent>) => {
     event.stopPropagation()
     if (event.button !== 0) return
     onSelect(element.id)
     if (preview || element.locked) return
+    if (onSurface && element.surface) {
+      surfaceStart.current = { u: element.surface.u, v: element.surface.v, w: element.surface.w, point: event.point.clone() }
+      const view = new Vector3()
+      camera.getWorldDirection(view)
+      plane.current.setFromNormalAndCoplanarPoint(view.negate(), event.point)
+      dragging.current = true
+      onDragChange(true)
+      return
+    }
     const panel = panelPoint(event.point, face, boxHeightCm)
     offset.current = { x: panel.x - element.xCm, y: panel.y - element.yCm }
     const normal = new Vector3(0, 0, 1).applyEuler(new Euler(...face.rotation))
@@ -616,7 +781,15 @@ function ElementMesh({
           <meshStandardMaterial color="#d0d0d0" metalness={0.72} roughness={0.22} />
         </mesh>
       ) : null}
-      {element.kind === 'shoe-bag' ? <HangBag preview={preview} width={element.widthCm} hang={element.heightCm / 2 + 3.2} /> : null}
+      {element.kind === 'shoe-bag' ? (
+        <HangBag
+          preview={preview}
+          animate={animate}
+          width={element.widthCm}
+          hang={element.heightCm / 2 + 3.2}
+          body={{ widthCm: boxWidthCm ?? 30, heightCm: boxHeightCm, depthCm: boxDepthCm ?? 18 }}
+        />
+      ) : null}
       {showHandles ? (
         <TransformHandles
           element={element}
@@ -625,6 +798,7 @@ function ElementMesh({
           outward={outward}
           onDragChange={onDragChange}
           onTransform={onTransform}
+          keepPlace={Boolean(onSurface)}
         />
       ) : null}
     </group>
@@ -635,6 +809,7 @@ function ProductFaces({
   project,
   insideView,
   preview,
+  animate,
   placeKind,
   selectedId,
   onDragChange,
@@ -642,7 +817,25 @@ function ProductFaces({
   onSelect,
   onTransform,
   onContextMenu,
-}: Omit<SceneProps, 'theme' | 'onWidth' | 'onHeight' | 'onDepth' | 'photo' | 'silhouette' | 'onReferenceIssue'>) {
+  productBody,
+}: Omit<
+  SceneProps,
+  | 'theme'
+  | 'onWidth'
+  | 'onHeight'
+  | 'onDepth'
+  | 'photo'
+  | 'silhouette'
+  | 'onReferenceIssue'
+  | 'onHardware'
+  | 'onPhotoChange'
+  | 'onParts'
+  | 'onVolume'
+  | 'onPick'
+  | 'onSelectPart'
+  | 'onPartChange'
+  | 'onSurface'
+>) {
   const { widthCm, heightCm, depthCm } = project.product
   const specs = faceSpecs(widthCm, heightCm, depthCm)
   const [hoveredId, setHoveredId] = useState<string | null>(null)
@@ -669,7 +862,7 @@ function ProductFaces({
         const radius = Math.max(0.2, Math.min(1.05, face.width / 6, face.height / 6))
         return (
           <group key={face.id} position={face.position} rotation={face.rotation}>
-            {cutaway ? (
+            {productBody ? null : cutaway ? (
               <mesh visible={false} onPointerDown={onFaceDown(face)}>
                 <boxGeometry args={[face.width, face.height, 0.4]} />
                 <meshStandardMaterial />
@@ -693,9 +886,9 @@ function ProductFaces({
                 />
               </RoundedBox>
             )}
-            {cutaway ? null : <Stitches width={face.width} height={face.height} z={0.4} />}
+            {productBody || cutaway ? null : <Stitches width={face.width} height={face.height} z={0.4} />}
             {project.product.elements
-              .filter((element) => element.panelId === face.panelId)
+              .filter((element) => element.panelId === face.panelId && !(productBody && element.surface))
               .filter((element) => (insideView ? element.placement === 'inside' || !cutaway : element.placement === 'outside'))
               .map((element) => (
                 <ElementMesh
@@ -706,6 +899,9 @@ function ProductFaces({
                   selected={element.id === selectedId}
                   hovered={element.id === hoveredId}
                   preview={preview}
+                  animate={animate}
+                  boxWidthCm={widthCm}
+                  boxDepthCm={depthCm}
                   onDragChange={onDragChange}
                   onSelect={onSelect}
                   onTransform={onTransform}
@@ -741,6 +937,7 @@ function BackpackModel({
   project,
   insideView,
   preview,
+  animate,
   placeKind,
   selectedId,
   onWidth,
@@ -750,12 +947,22 @@ function BackpackModel({
   onPlace,
   onSelect,
   onTransform,
+  onHardware,
   onContextMenu,
+  onPhotoChange,
+  productBody,
+  onParts,
+  onVolume,
+  onPick,
+  onSelectPart,
+  onPartChange,
+  onSurface,
   photo,
   silhouette,
   onReferenceIssue,
 }: Omit<SceneProps, 'theme'>) {
   const [dragging, setDragging] = useState(false)
+  const [hoveredHardware, setHoveredHardware] = useState<string | null>(null)
   const { widthCm, heightCm, depthCm, panels } = project.product
   const drag = (value: boolean) => {
     setDragging(value)
@@ -786,6 +993,7 @@ function BackpackModel({
           project={project}
           insideView={insideView}
           preview={preview}
+          animate={animate}
           placeKind={placeKind}
           selectedId={selectedId}
           onDragChange={drag}
@@ -793,6 +1001,7 @@ function BackpackModel({
           onSelect={onSelect}
           onTransform={onTransform}
           onContextMenu={onContextMenu}
+          productBody={productBody}
         />
         <ReferenceLayer
           photo={photo}
@@ -801,8 +1010,61 @@ function BackpackModel({
           heightCm={heightCm}
           depthCm={depthCm}
           onIssue={onReferenceIssue}
+          onPhotoChange={onPhotoChange}
+          onDragChange={drag}
+          placing={placeKind !== null}
+          selectedPartId={selectedId}
+          onParts={onParts}
+          onVolume={onVolume}
+          onPick={onPick}
+          onSelectPart={onSelectPart}
+          onPartChange={onPartChange}
         />
-        <FlapLid project={project} hidden={insideView} />
+        {productBody
+          ? project.product.elements
+              .filter((element) => element.surface && (insideView ? element.placement === 'inside' : element.placement === 'outside'))
+              .map((element) => {
+                const surface = element.surface
+                if (!surface) return null
+                const face: FaceSpec = {
+                  id: 'front',
+                  panelId: element.panelId,
+                  position: [0, 0, 0],
+                  rotation: [0, 0, 0],
+                  width: element.widthCm,
+                  height: element.heightCm,
+                }
+                const normal = new Vector3(surface.nx, surface.ny, surface.nz)
+                if (normal.lengthSq() < 1e-6) normal.set(0, 0, 1)
+                normal.normalize()
+                return (
+                  <group
+                    key={element.id}
+                    position={[surface.u * widthCm, surface.v * heightCm, surface.w * depthCm]}
+                    quaternion={new Quaternion().setFromUnitVectors(new Vector3(0, 0, 1), normal)}
+                  >
+                    <ElementMesh
+                      element={{ ...element, xCm: 0, yCm: 0 }}
+                      face={face}
+                      boxHeightCm={heightCm}
+                      boxWidthCm={widthCm}
+                      boxDepthCm={depthCm}
+                      selected={element.id === selectedId}
+                      hovered={false}
+                      preview={preview}
+                      animate={animate}
+                      onDragChange={drag}
+                      onSelect={onSelect}
+                      onTransform={onTransform}
+                      onHover={() => undefined}
+                      onContextMenu={onContextMenu}
+                      onSurface={(next) => onSurface(element.id, next)}
+                    />
+                  </group>
+                )
+              })
+          : null}
+        <FlapLid project={project} hidden={insideView || productBody} />
         {hardware.map((panel) => (
           <VolumePiece
             key={panel.id}
@@ -811,7 +1073,14 @@ function BackpackModel({
             heightCm={heightCm}
             depthCm={depthCm}
             preview={preview}
-            color={panel.kind === 'handle' ? '#c47a3a' : '#5c5146'}
+            animate={animate}
+            color={panel.id === 'strap-sternum' ? '#3e342c' : panel.kind === 'handle' ? '#c47a3a' : '#5c5146'}
+            selected={panel.id === selectedId}
+            hovered={panel.id === hoveredHardware}
+            onSelect={onSelect}
+            onHover={setHoveredHardware}
+            onChange={onHardware}
+            onDragChange={drag}
           />
         ))}
         <AxisHandle

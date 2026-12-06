@@ -338,3 +338,18 @@ File → New clears both references. Choosing a template or dragging the box doe
   }
 }
 ```
+
+## SCHEMA 7 — LABELS, STERNUM STRAP, PHOTO POSE
+
+Older files still open. A photo gains `xCm`, `yCm`, `zCm`, and `rotationDeg`. A missing pose is placed just to the left of the box so the picture is visible, facing the camera. The sternum strap gains `mountHeightCm`, how far it sits down the shoulder straps. It stays backpack-only.
+
+## SCHEMA 8 — MODEL AS THE PRODUCT
+
+Older files still open. A silhouette gains `role` (`trace` or `product`) and `parts`. `trace` stays the see-through ghost. `product` hides the box and stretches the mesh to the current width, height, and depth in centimeters. The JSON still stores the path, not the bytes. Each part edit stores id, hidden, deleted, move, and scale. An element may store `surface` (a point on the model) and still keeps its panel. Flat patterns still come from the template panels.
+
+Volume for a product-role model uses the closed surface when that volume is plausible. Otherwise it uses a coarse grid, then the outer box. The window says which method it used.
+
+## SCHEMA 9 — FIT AND MATERIALS
+
+Older files still open with an empty fit list. `fit` stores thresholds, a weight limit, and items with length, width, height, weight, and a space (`product` or a compartment id). The material catalog stays in the app. A panel's `material` name selects a catalog row. The estimate uses template panel areas, including seam allowance, plus a small hardware weight. It does not measure an imported mesh.
+
