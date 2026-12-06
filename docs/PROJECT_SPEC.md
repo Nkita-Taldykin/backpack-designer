@@ -349,6 +349,14 @@ Older files still open. A silhouette gains `role` (`trace` or `product`) and `pa
 
 Volume for a product-role model uses the closed surface when that volume is plausible. Otherwise it uses a coarse grid, then the outer box. The window says which method it used.
 
+## SCHEMA 10 — BACK SIDE AND BOX RESTORE
+
+Older files still open. A model gains `backSide` (`front`, `back`, `left`, or `right`) and `boxBefore`. A missing side is `back`. `boxBefore` is null until Use as product. Back to box restores that size and shows the template again. The photo file is still only a path. A new photo starts behind the product.
+
+## SCHEMA 11 — CRAFT ITEMS
+
+Older fit items still open. Each item gains a shape (`box`, `rounded-box`, or `cylinder`), a color, a placed flag, a lock, and a pose in centimeters and degrees. Missing fields become a box at the center, not placed. The material catalog is unchanged.
+
 ## SCHEMA 9 — FIT AND MATERIALS
 
 Older files still open with an empty fit list. `fit` stores thresholds, a weight limit, and items with length, width, height, weight, and a space (`product` or a compartment id). The material catalog stays in the app. A panel's `material` name selects a catalog row. The estimate uses template panel areas, including seam allowance, plus a small hardware weight. It does not measure an imported mesh.

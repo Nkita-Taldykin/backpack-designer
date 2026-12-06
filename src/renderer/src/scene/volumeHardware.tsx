@@ -1,7 +1,8 @@
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, type MutableRefObject } from 'react'
 import { BufferGeometry, DoubleSide, Euler, Plane, Raycaster, Vector2, Vector3, type Group } from 'three'
 import { contourSizeCm, hardwareStations, type HardwarePatch, type Panel } from '../../../shared/project'
+import { backFrame, shoulderLoop, type BackSide } from '../../../shared/strapPose'
 import { fabricTexture } from './fabric'
 import { fillSweep, type SweepSample } from './sweep'
 
@@ -49,9 +50,13 @@ export function placeHardware(
   return { position: [-widthCm * 0.12 - size.widthCm, top - 1 - size.heightCm, -depthCm / 2 - pad] }
 }
 
+function isShoulder(panel: Panel): boolean {
+  return panel.id === 'strap-left' || panel.id === 'strap-right' || panel.id === 'strap-shoulder'
+}
+
 function isPinned(panel: Panel, index: number, count: number): boolean {
   if (count < 2) return true
-  if (panel.kind === 'handle' || panel.id === 'strap-sternum') return index === 0 || index === count - 1
+  if (panel.kind === 'handle' || panel.id === 'strap-sternum' || isShoulder(panel)) return index === 0 || index === count - 1
   return index === count - 1
 }
 
@@ -102,11 +107,13 @@ function Buckle({ width }: { width: number }) {
 function HardwareHandles({
   panel,
   rest,
+  lengthAxis,
   onChange,
   onDragChange,
 }: {
   panel: Panel
   rest: Vector3[]
+  lengthAxis: Vector3 | null
   onChange: (patch: HardwarePatch) => void
   onDragChange: (dragging: boolean) => void
 }) {
@@ -146,7 +153,8 @@ function HardwareHandles({
       side.normalize()
       const delta = point.clone().sub(startPoint.current)
       const started = startShape.current
-      if (name === 'length') onChangeRef.current({ lengthCm: started.length + delta.dot(direction) })
+      const lengthDirection = lengthAxis ?? direction
+      if (name === 'length') onChangeRef.current({ lengthCm: started.length + delta.dot(lengthDirection) })
       if (name === 'width') {
         const grow = delta.dot(side)
         onChangeRef.current({ widthTopCm: started.top + grow, widthBottomCm: started.bottom + grow })
@@ -168,7 +176,7 @@ function HardwareHandles({
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
     }
-  }, [camera, gl, panel.shape, rest])
+  }, [camera, gl, lengthAxis, panel.shape, rest])
 
   const begin = (name: 'length' | 'width' | 'curve' | 'mount') => (event: ThreeEvent<PointerEvent>) => {
     event.stopPropagation()
@@ -192,6 +200,7 @@ function HardwareHandles({
   const free = rest[0]
   const mid = rest[Math.floor(rest.length / 2)]
   if (!fixed || !free || !mid || !panel.shape) return null
+  const lengthAt = lengthAxis ? mid : free
   const direction = free.clone().sub(fixed)
   if (direction.lengthSq() < 1e-6) direction.set(0, -1, 0)
   direction.normalize()
@@ -204,7 +213,7 @@ function HardwareHandles({
 
   return (
     <group>
-      <mesh position={free} onPointerDown={begin('length')}>
+      <mesh position={lengthAt} onPointerDown={begin('length')}>
         <sphereGeometry args={[0.85, 14, 14]} />
         <meshStandardMaterial color="#e2a122" emissive="#5a3d08" roughness={0.4} />
       </mesh>
@@ -236,10 +245,12 @@ export function VolumePiece({
   color,
   selected,
   hovered,
+  backSide,
   onSelect,
   onHover,
   onChange,
   onDragChange,
+  onCurve,
 }: {
   panel: Panel
   widthCm: number
@@ -250,14 +261,44 @@ export function VolumePiece({
   color: string
   selected: boolean
   hovered: boolean
+  backSide: BackSide
   onSelect: (id: string) => void
   onHover: (id: string | null) => void
   onChange: (id: string, patch: HardwarePatch) => void
   onDragChange: (dragging: boolean) => void
+  onCurve?: (id: string, points: Vector3[]) => void
 }) {
-  const stations = useMemo(() => hardwareStations(panel) ?? [], [panel])
+  const shoulder = isShoulder(panel)
+  const loop = useMemo(() => {
+    if (!shoulder || !panel.shape) return null
+    const which = panel.id === 'strap-right' ? 'right' : panel.id === 'strap-shoulder' ? 'center' : 'left'
+    return shoulderLoop({
+      which,
+      back: backSide,
+      widthCm,
+      heightCm,
+      depthCm,
+      lengthCm: panel.shape.lengthCm,
+      widthTopCm: panel.shape.widthTopCm,
+      widthBottomCm: panel.shape.widthBottomCm,
+      curvature: panel.shape.curvature,
+      paddingCm: panel.shape.paddingCm,
+    })
+  }, [backSide, depthCm, heightCm, panel, shoulder, widthCm])
+  const stations = useMemo(() => {
+    if (loop) {
+      return loop.points.map((point, index) => ({
+        xCm: point.x,
+        yCm: point.y,
+        widthCm: loop.widths[index] ?? 4,
+        thicknessCm: loop.thickness,
+      }))
+    }
+    return hardwareStations(panel) ?? []
+  }, [loop, panel])
   const placed = useMemo(() => placeHardware(panel, widthCm, heightCm, depthCm), [panel, widthCm, heightCm, depthCm])
   const rest = useMemo(() => {
+    if (loop) return loop.points.map((point) => new Vector3(point.x, point.y, point.z))
     return stations.map((station) => {
       const point = new Vector3(station.xCm, station.yCm, 0)
       if (placed.scale) point.multiply(new Vector3(...placed.scale))
@@ -265,7 +306,12 @@ export function VolumePiece({
       point.add(new Vector3(...placed.position))
       return point
     })
-  }, [placed, stations])
+  }, [loop, placed, stations])
+  const lengthAxis = useMemo(() => {
+    if (!shoulder) return null
+    const normal = backFrame(backSide).normal
+    return new Vector3(normal.x, normal.y, normal.z)
+  }, [backSide, shoulder])
   const geometry = useMemo(() => new BufferGeometry(), [])
   const live = useRef<Vector3[]>([])
   const previous = useRef<Vector3[]>([])
@@ -281,6 +327,8 @@ export function VolumePiece({
   const grabRay = useRef(new Raycaster())
   const grabPointer = useRef(new Vector2())
   const { camera, gl } = useThree()
+  const onCurveRef = useRef(onCurve)
+  onCurveRef.current = onCurve
   const webbing = fabricTexture('webbing')
   const showBuckle = panel.kind === 'strap' && rest.length > 2
   const buckleIndex = Math.min(rest.length - 1, Math.max(1, Math.floor(rest.length * 0.38)))
@@ -290,7 +338,11 @@ export function VolumePiece({
     previous.current = rest.map((point) => point.clone())
     fillSweep(geometry, toSamples(rest, stations))
     cameraReady.current = false
-  }, [geometry, rest, stations])
+    onCurveRef.current?.(
+      panel.id,
+      rest.map((point) => point.clone()),
+    )
+  }, [geometry, panel.id, rest, stations])
 
   useLayoutEffect(() => () => geometry.dispose(), [geometry])
 
@@ -330,6 +382,10 @@ export function VolumePiece({
         grabbed.current = null
       }
       if (buckleMesh && rest[buckleIndex]) buckleMesh.position.copy(rest[buckleIndex])
+      onCurveRef.current?.(
+        panel.id,
+        rest.map((point) => point.clone()),
+      )
       return
     }
     wasPreview.current = true
@@ -362,11 +418,12 @@ export function VolumePiece({
         pos.copy(grabHit.current)
         continue
       }
-      velocity.current.copy(pos).sub(before).multiplyScalar(0.92)
+      const soft = shoulder
+      velocity.current.copy(pos).sub(before).multiplyScalar(soft ? 0.5 : 0.92)
       before.copy(pos)
       pos.add(velocity.current)
-      pos.y -= 28 * dt * dt * (1 + index / count)
-      pos.addScaledVector(impulse.current, -0.55 * (index / count))
+      pos.y -= (soft ? 1.2 : 28) * dt * dt * (1 + index / count)
+      pos.addScaledVector(impulse.current, (soft ? -0.04 : -0.55) * (index / count))
     }
     for (let pass = 0; pass < 3; pass += 1) {
       for (let index = 1; index < count; index += 1) {
@@ -387,11 +444,21 @@ export function VolumePiece({
       const pos = points[index]
       const anchor = rest[index]
       if (!pos || !anchor || isPinned(panel, index, count)) continue
-      pos.lerp(anchor, 0.015)
-      pushOutOfBody(pos, widthCm, heightCm, depthCm)
+      pos.lerp(anchor, shoulder ? 0.32 : 0.015)
+      if (!shoulder) pushOutOfBody(pos, widthCm, heightCm, depthCm)
+    }
+    for (let index = 0; index < count; index += 1) {
+      const pos = points[index]
+      const anchor = rest[index]
+      if (!pos || !anchor || !isPinned(panel, index, count)) continue
+      pos.copy(anchor)
     }
     fillSweep(geometry, toSamples(points, stations))
     if (buckleMesh && points[buckleIndex]) buckleMesh.position.copy(points[buckleIndex])
+    onCurveRef.current?.(
+      panel.id,
+      points.map((point) => point.clone()),
+    )
   })
 
   if (stations.length < 2) return null
@@ -447,9 +514,168 @@ export function VolumePiece({
         <HardwareHandles
           panel={panel}
           rest={rest}
+          lengthAxis={lengthAxis}
           onDragChange={onDragChange}
           onChange={(patch) => onChange(panel.id, patch)}
         />
+      ) : null}
+    </group>
+  )
+}
+
+function sampleCurve(points: Vector3[], distanceCm: number): Vector3 | null {
+  const first = points[0]
+  if (!first) return null
+  let left = Math.max(0, distanceCm)
+  for (let index = 1; index < points.length; index += 1) {
+    const from = points[index - 1]
+    const to = points[index]
+    if (!from || !to) continue
+    const span = from.distanceTo(to)
+    if (left <= span || index === points.length - 1) {
+      const t = span < 1e-6 ? 0 : Math.min(1, left / span)
+      return from.clone().lerp(to, t)
+    }
+    left -= span
+  }
+  return first.clone()
+}
+
+/** Flat 20 mm webbing clipped to both shoulder straps, with a buckle, a slider, and a height rail. */
+export function SternumBand({
+  left,
+  right,
+  mountHeightCm,
+  selected,
+  preview,
+  onSelect,
+  onChange,
+  onDragChange,
+}: {
+  left: MutableRefObject<Vector3[]>
+  right: MutableRefObject<Vector3[]>
+  mountHeightCm: number
+  selected: boolean
+  preview: boolean
+  onSelect: (id: string) => void
+  onChange: (patch: HardwarePatch) => void
+  onDragChange: (dragging: boolean) => void
+}) {
+  const group = useRef<Group>(null)
+  const band = useRef<Group>(null)
+  const railLeft = useRef<Group>(null)
+  const railRight = useRef<Group>(null)
+  const { gl } = useThree()
+  const drag = useRef(false)
+  const startY = useRef(0)
+  const startMount = useRef(mountHeightCm)
+  const onChangeRef = useRef(onChange)
+  onChangeRef.current = onChange
+
+  useEffect(() => {
+    const element = gl.domElement
+    const onMove = (event: PointerEvent) => {
+      if (!drag.current) return
+      const rect = element.getBoundingClientRect()
+      const y = -((event.clientY - rect.top) / rect.height) * 2 + 1
+      onChangeRef.current({ mountHeightCm: startMount.current + (startY.current - y) * 18 })
+    }
+    const onUp = () => {
+      if (!drag.current) return
+      drag.current = false
+      onDragChange(false)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    return () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+    }
+  }, [gl, onDragChange])
+
+  useFrame(() => {
+    const node = group.current
+    const ribbon = band.current
+    if (!node || !ribbon) return
+    const a = sampleCurve(left.current, mountHeightCm)
+    const b = sampleCurve(right.current, mountHeightCm)
+    if (!a || !b || a.distanceTo(b) < 0.2) {
+      node.visible = false
+      return
+    }
+    node.visible = true
+    const mid = a.clone().add(b).multiplyScalar(0.5)
+    const span = a.distanceTo(b)
+    const direction = b.clone().sub(a).normalize()
+    node.position.copy(mid)
+    node.quaternion.setFromUnitVectors(new Vector3(1, 0, 0), direction)
+    ribbon.scale.set(span, 1, 1)
+    railLeft.current?.position.set(-span / 2, 0, 0.45)
+    railRight.current?.position.set(span / 2, 0, 0.45)
+  })
+
+  return (
+    <group ref={group}>
+      <group ref={band}>
+        <mesh
+          onPointerDown={(event) => {
+            event.stopPropagation()
+            if (event.button !== 0) return
+            onSelect('strap-sternum')
+          }}
+        >
+          <boxGeometry args={[1, 2, 0.22]} />
+          <meshStandardMaterial color="#3e342c" roughness={0.78} map={fabricTexture('webbing')} />
+        </mesh>
+        <mesh position={[-0.46, 0, 0.16]} raycast={() => null}>
+          <boxGeometry args={[0.08, 1.7, 0.06]} />
+          <meshStandardMaterial color="#1c1915" />
+        </mesh>
+        <mesh position={[0.46, 0, 0.16]} raycast={() => null}>
+          <boxGeometry args={[0.08, 1.7, 0.06]} />
+          <meshStandardMaterial color="#1c1915" />
+        </mesh>
+        <mesh position={[-0.12, 0, 0.28]} raycast={() => null}>
+          <boxGeometry args={[0.55, 1.55, 0.28]} />
+          <meshStandardMaterial color="#1a1a1a" metalness={0.45} roughness={0.35} />
+        </mesh>
+        <mesh position={[0.22, 0, 0.42]} raycast={() => null}>
+          <boxGeometry args={[0.42, 0.7, 0.18]} />
+          <meshStandardMaterial color="#3a3a3a" metalness={0.55} roughness={0.3} />
+        </mesh>
+        <mesh position={[0.28, 0, 0.2]} raycast={() => null}>
+          <boxGeometry args={[0.18, 1.35, 0.16]} />
+          <meshStandardMaterial color="#2a2a2a" metalness={0.4} roughness={0.4} />
+        </mesh>
+      </group>
+      <group ref={railLeft}>
+        <mesh>
+          <boxGeometry args={[0.28, 9, 0.2]} />
+          <meshStandardMaterial color="#2a241c" />
+        </mesh>
+      </group>
+      <group ref={railRight}>
+        <mesh raycast={() => null}>
+          <boxGeometry args={[0.28, 9, 0.2]} />
+          <meshStandardMaterial color="#2a241c" />
+        </mesh>
+      </group>
+      {selected && !preview ? (
+        <mesh
+          position={[0, 3.4, 0.9]}
+          onPointerDown={(event) => {
+            event.stopPropagation()
+            if (event.button !== 0) return
+            const rect = gl.domElement.getBoundingClientRect()
+            startY.current = -((event.nativeEvent.clientY - rect.top) / rect.height) * 2 + 1
+            startMount.current = mountHeightCm
+            drag.current = true
+            onDragChange(true)
+          }}
+        >
+          <sphereGeometry args={[0.75, 14, 14]} />
+          <meshStandardMaterial color="#d36b4f" />
+        </mesh>
       ) : null}
     </group>
   )

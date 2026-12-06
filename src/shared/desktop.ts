@@ -7,6 +7,14 @@ export type MenuAction =
   | 'theme-dark'
   | 'theme-system'
   | 'about'
+  | 'help'
+  | 'close-request'
+  | 'export-pdf'
+  | 'export-excel'
+  | 'export-png'
+  | 'export-glb'
+
+export type SaveFilter = { name: string; extensions: string[] }
 
 export type OpenResult =
   | { ok: true; filePath: string; content: string }
@@ -45,5 +53,13 @@ export type DesktopApi = {
   pickPhoto: () => Promise<ReferenceResult>
   pickModel: () => Promise<ReferenceResult>
   readReference: (kind: ReferenceKind, filePath: string) => Promise<ReferenceResult>
+  loadLibrary: () => Promise<string>
+  saveLibrary: (content: string) => Promise<void>
+  confirmClose: () => Promise<void>
+  saveBytes: (defaultName: string, filters: SaveFilter[], bytes: Uint8Array) => Promise<SaveResult>
+  saveSet: (files: { name: string; bytes: Uint8Array }[]) => Promise<SaveResult>
+  exportPdf: (lines: string[]) => Promise<SaveResult>
+  exportExcel: (rows: { name: string; areaM2: string; weightKg: string; cost: string; note: string }[]) => Promise<SaveResult>
+  readFont: () => Promise<Uint8Array | null>
   onMenuAction: (callback: (action: MenuAction) => void) => () => void
 }

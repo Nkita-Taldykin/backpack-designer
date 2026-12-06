@@ -9,6 +9,14 @@ const desktop: DesktopApi = {
   pickPhoto: () => ipcRenderer.invoke('reference:pick-photo'),
   pickModel: () => ipcRenderer.invoke('reference:pick-model'),
   readReference: (kind, filePath) => ipcRenderer.invoke('reference:read', kind, filePath),
+  loadLibrary: () => ipcRenderer.invoke('library:load'),
+  saveLibrary: (content) => ipcRenderer.invoke('library:save', content),
+  confirmClose: () => ipcRenderer.invoke('window:confirm-close'),
+  saveBytes: (defaultName, filters, bytes) => ipcRenderer.invoke('file:save-bytes', defaultName, filters, bytes),
+  saveSet: (files) => ipcRenderer.invoke('file:save-set', files),
+  exportPdf: (lines) => ipcRenderer.invoke('export:pdf', lines),
+  exportExcel: (rows) => ipcRenderer.invoke('export:excel', rows),
+  readFont: () => ipcRenderer.invoke('asset:font'),
   onMenuAction: (callback) => {
     const listener = (_event: IpcRendererEvent, action: MenuAction) => {
       callback(action)

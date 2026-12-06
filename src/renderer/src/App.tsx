@@ -10,8 +10,11 @@ import {
   ELEMENT_LABELS,
   addElement,
   addFitItem,
+  autoFitBox,
+  backToBox,
   contourSizeCm,
   createDefaultProject,
+  createSampleProject,
   createTemplate,
   duplicateElement,
   makePhotoReference,
@@ -21,6 +24,7 @@ import {
   ProjectFileError,
   removeElement,
   removeFitItem,
+  duplicateFitItem,
   resizeProduct,
   serializeProject,
   setElementAttachment,
@@ -31,6 +35,8 @@ import {
   setSternumStrap,
   updateElement,
   updateFit,
+  updateFitItem,
+  adoptModel,
   updateHardware,
   updateModelPart,
   updatePanelShape,
@@ -52,10 +58,14 @@ import {
   type ProductElement,
   type ProjectFile,
 } from '../../shared/project'
-import { checkFit, FIT_PRESETS, type FitSpace } from '../../shared/fit'
+import { freshFitItem, itemVolumeLiters, packReport, FIT_PRESETS, type CraftPreset } from '../../shared/fit'
+import { boxFromMeshSize, innerBox, NO_INTERIOR_NOTE } from '../../shared/cavity'
+import type { BackSide } from '../../shared/strapPose'
 import { estimateMaterials, MATERIALS } from '../../shared/materials'
 import type { VolumeReport } from '../../shared/meshVolume'
+import { buildExportPack } from '../../shared/exportPack'
 import { BackpackScene } from './scene/BackpackScene'
+import type { ExportRequest } from './scene/capture'
 import type { ModelPartInfo, PhotoView, SilhouetteView, SurfacePick } from './scene/references'
 import { applyTheme, readStoredTheme, storeTheme, type ThemeChoice } from './theme'
 
@@ -66,6 +76,18 @@ function cloneReference(file: ReferenceFile): ReferenceFile {
     bytes: new Uint8Array(file.bytes),
     resources: file.resources.map((item) => ({ name: item.name, bytes: new Uint8Array(item.bytes) })),
   }
+}
+
+const OPENED_KEY = 'backpack-designer-opened'
+
+function initialProject(): ProjectFile {
+  try {
+    if (window.localStorage.getItem(OPENED_KEY) === 'yes') return createDefaultProject()
+    window.localStorage.setItem(OPENED_KEY, 'yes')
+  } catch {
+    return createDefaultProject()
+  }
+  return createSampleProject()
 }
 
 function fileName(filePath: string): string {
@@ -89,18 +111,15 @@ function panelIdForNormal(
   return product.panels.find((panel) => panel.kind === 'front')?.id ?? product.panels[0]?.id ?? 'front'
 }
 
-function fitSpace(project: ProjectFile, spaceId: string): FitSpace | null {
-  if (spaceId === 'product') {
-    return {
-      name: 'the whole product',
-      lengthCm: project.product.widthCm,
-      widthCm: project.product.depthCm,
-      heightCm: project.product.heightCm,
-    }
-  }
-  const element = project.product.elements.find((item) => item.id === spaceId)
-  if (!element) return null
-  return { name: element.name, lengthCm: element.widthCm, widthCm: element.heightCm, heightCm: element.depthCm }
+function FitReadout({ project, shellLiters }: { project: ProjectFile; shellLiters: number | null }) {
+  const cavity = innerBox(project.product.widthCm, project.product.heightCm, project.product.depthCm)
+  const liters = shellLiters && shellLiters > 0 ? shellLiters : cavity.liters
+  const report = packReport(project.fit.items, { ...cavity, liters }, project.fit)
+  return (
+    <p className="hint">
+      Used {report.usedLiters.toFixed(1)} L. Free {report.freeLiters.toFixed(1)} L. Fill {report.fillPercent.toFixed(0)}%.
+    </p>
+  )
 }
 
 function MaterialSummary({ project }: { project: ProjectFile }) {
@@ -160,7 +179,7 @@ function hintFor(
 }
 
 export function App() {
-  const [history, setHistory] = useState<HistoryState<ProjectFile>>(() => historyFrom(createDefaultProject()))
+  const [history, setHistory] = useState<HistoryState<ProjectFile>>(() => historyFrom(initialProject()))
   const [filePath, setFilePath] = useState<string | null>(null)
   const [themeChoice, setThemeChoice] = useState<ThemeChoice>(() => readStoredTheme())
   const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>('light')
@@ -173,7 +192,21 @@ export function App() {
   const [insideView, setInsideView] = useState(false)
   const [preview, setPreview] = useState(false)
   const [softMotion, setSoftMotion] = useState(true)
-  const [fitDraft, setFitDraft] = useState({ name: 'Custom item', lengthCm: 20, widthCm: 10, heightCm: 5, weightKg: 0.3, space: 'product' })
+  const [fitDraft, setFitDraft] = useState<CraftPreset>({
+    name: 'Custom item',
+    shape: 'box',
+    color: '#6a8fbf',
+    lengthCm: 20,
+    widthCm: 10,
+    heightCm: 5,
+    weightKg: 0.3,
+  })
+  const [library, setLibrary] = useState<CraftPreset[]>([])
+  const [nativeSize, setNativeSize] = useState<{ x: number; y: number; z: number } | null>(null)
+  const [helpOpen, setHelpOpen] = useState(false)
+  const [closeAsk, setCloseAsk] = useState(false)
+  const [exportRequest, setExportRequest] = useState<ExportRequest>(null)
+  const savedJson = useRef('')
   const [placeKind, setPlaceKind] = useState<ElementKind | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [modelParts, setModelParts] = useState<ModelPartInfo[]>([])
@@ -182,6 +215,7 @@ export function App() {
   const project = history.present
   const projectRef = useRef(project)
   projectRef.current = project
+  if (savedJson.current === '') savedJson.current = serializeProject(project)
   const editOrigin = useRef<ProjectFile | null>(null)
   const selectedIdRef = useRef(selectedId)
   selectedIdRef.current = selectedId
@@ -241,6 +275,14 @@ export function App() {
 
   const duplicateSelected = useCallback(
     (id: string) => {
+      if (projectRef.current.fit.items.some((item) => item.id === id)) {
+        const next = duplicateFitItem(projectRef.current, id)
+        const copy = next.fit.items[next.fit.items.length - 1]
+        commit(next)
+        setSelectedId(copy?.id ?? null)
+        setMenu(null)
+        return
+      }
       const result = duplicateElement(projectRef.current.product, id)
       if (!result.ok) {
         setError(result.message)
@@ -256,6 +298,17 @@ export function App() {
 
   const deleteSelected = useCallback(
     (id: string) => {
+      const fitItem = projectRef.current.fit.items.find((item) => item.id === id)
+      if (fitItem) {
+        if (fitItem.locked) {
+          setError('This item is locked.')
+          return
+        }
+        commit(removeFitItem(projectRef.current, id))
+        setSelectedId(null)
+        setMenu(null)
+        return
+      }
       const current = projectRef.current.product.elements.find((item) => item.id === id)
       if (!current) return
       if (current.locked) {
@@ -335,14 +388,16 @@ export function App() {
   }, [])
 
   const save = useCallback(async (saveAs: boolean) => {
-    if (!window.desktop) return
+    if (!window.desktop) return false
     const result = await window.desktop.saveProject(serializeProject(projectRef.current), saveAs)
     if (!result.ok) {
       if ('error' in result) setError(result.error)
-      return
+      return false
     }
     setFilePath(result.filePath)
+    savedJson.current = serializeProject(projectRef.current)
     setError(null)
+    return true
   }, [])
 
   const open = useCallback(async () => {
@@ -360,6 +415,7 @@ export function App() {
       setMenu(null)
       setFilePath(result.filePath)
       await window.desktop.setPath(result.filePath)
+      savedJson.current = serializeProject(loaded)
       setError(null)
     } catch (caught) {
       const message = caught instanceof ProjectFileError ? caught.message : 'Could not open this project.'
@@ -377,7 +433,7 @@ export function App() {
     commit(
       withPhoto(
         projectRef.current,
-        makePhotoReference(result.file.filePath, projectRef.current.product.heightCm, projectRef.current.product.widthCm),
+        makePhotoReference(result.file.filePath, projectRef.current.product.heightCm, projectRef.current.product.depthCm),
       ),
     )
   }, [commit])
@@ -404,8 +460,42 @@ export function App() {
     setSelectedId(null)
     setMenu(null)
     setFilePath(null)
+    savedJson.current = serializeProject(next)
     setError(null)
     if (window.desktop) await window.desktop.setPath(null)
+  }, [])
+
+  const exportPdf = useCallback(async () => {
+    if (!window.desktop) return
+    const pack = buildExportPack(projectRef.current, modelVolume?.method === 'shell' ? modelVolume.liters : null)
+    const result = await window.desktop.exportPdf(pack.lines)
+    if (!result.ok && 'error' in result) setError(result.error)
+  }, [modelVolume])
+
+  const exportExcel = useCallback(async () => {
+    if (!window.desktop) return
+    const pack = buildExportPack(projectRef.current, null)
+    const result = await window.desktop.exportExcel(pack.rows)
+    if (!result.ok && 'error' in result) setError(result.error)
+  }, [])
+
+  useEffect(() => {
+    if (!window.desktop) return
+    void window.desktop.loadLibrary().then((text) => {
+      try {
+        const parsed = JSON.parse(text) as unknown
+        if (!Array.isArray(parsed)) return
+        const next = parsed.flatMap((item) => {
+          if (typeof item !== 'object' || item === null) return []
+          const row = item as CraftPreset
+          if (typeof row.name !== 'string') return []
+          return [row]
+        })
+        setLibrary(next)
+      } catch {
+        setLibrary([])
+      }
+    })
   }, [])
 
   useEffect(() => {
@@ -419,13 +509,23 @@ export function App() {
       if (action === 'theme-dark') chooseTheme('dark')
       if (action === 'theme-system') chooseTheme('system')
       if (action === 'about') setAboutOpen(true)
+      if (action === 'help') setHelpOpen(true)
+      if (action === 'close-request') {
+        if (serializeProject(projectRef.current) === savedJson.current) void window.desktop?.confirmClose()
+        else setCloseAsk(true)
+      }
+      if (action === 'export-pdf') void exportPdf()
+      if (action === 'export-excel') void exportExcel()
+      if (action === 'export-png') setExportRequest({ kind: 'png', token: Date.now() })
+      if (action === 'export-glb') setExportRequest({ kind: 'glb', token: Date.now() })
     })
-  }, [chooseTheme, createNew, open, save])
+  }, [chooseTheme, createNew, exportExcel, exportPdf, open, save])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setAboutOpen(false)
+        setHelpOpen(false)
         setMenu(null)
         setSelectedId(null)
       }
@@ -657,6 +757,9 @@ export function App() {
           <button type="button" onClick={() => redo()} disabled={history.future.length === 0}>
             Redo
           </button>
+          <button type="button" onClick={() => setHelpOpen(true)}>
+            Help
+          </button>
           <button type="button" onClick={() => void open()}>
             Open
           </button>
@@ -873,19 +976,50 @@ export function App() {
               </div>
             ) : null}
             {project.references.silhouette ? (
-              <button
-                type="button"
-                onClick={() =>
-                  commit(
-                    updateSilhouette(projectRef.current, {
-                      role: projectRef.current.references.silhouette?.role === 'product' ? 'trace' : 'product',
-                    }),
-                  )
-                }
-              >
-                {project.references.silhouette.role === 'product' ? 'Back to box' : 'Use as product'}
-              </button>
+              <div className="reference-row">
+                <button
+                  type="button"
+                  onClick={() =>
+                    commit(
+                      projectRef.current.references.silhouette?.role === 'product'
+                        ? backToBox(projectRef.current)
+                        : adoptModel(projectRef.current),
+                    )
+                  }
+                >
+                  {project.references.silhouette.role === 'product' ? 'Back to box' : 'Use as product'}
+                </button>
+                <button
+                  type="button"
+                  disabled={!nativeSize}
+                  onClick={() => {
+                    if (!nativeSize) return
+                    commit(autoFitBox(projectRef.current, boxFromMeshSize(nativeSize)))
+                  }}
+                >
+                  Auto-fit box to model
+                </button>
+              </div>
             ) : null}
+            {project.references.silhouette ? (
+              <label className="element-add">
+                Back side
+                <select
+                  aria-label="Back side"
+                  value={project.references.silhouette.backSide}
+                  onChange={(event) =>
+                    commit(updateSilhouette(projectRef.current, { backSide: event.target.value as BackSide }))
+                  }
+                >
+                  <option value="back">Back</option>
+                  <option value="front">Front</option>
+                  <option value="left">Left</option>
+                  <option value="right">Right</option>
+                </select>
+              </label>
+            ) : null}
+            {decodeWarning ? <p className="hint">{decodeWarning}</p> : null}
+            {referenceWarning ? <p className="hint">{referenceWarning}</p> : null}
             {project.references.silhouette?.role === 'product' && modelParts.length === 1 ? (
               <p className="empty-items">This model is a single piece. You can hide, move, and scale the whole model.</p>
             ) : null}
@@ -1059,6 +1193,11 @@ export function App() {
             ))}
           </ul>
           <h2>Will it fit</h2>
+          <p className="hint">
+            Drop an item into the view. Green fits. Red sticks out or overlaps. Inside view makes the walls see-through.
+          </p>
+          {productBody && modelVolume && modelVolume.method !== 'shell' ? <p className="hint">{NO_INTERIOR_NOTE}</p> : null}
+          <FitReadout project={project} shellLiters={productBody && modelVolume?.method === 'shell' ? modelVolume.liters : null} />
           <div className="shape-fields">
             {(
               [
@@ -1089,9 +1228,9 @@ export function App() {
                 aria-label="Fit preset"
                 value=""
                 onChange={(event) => {
-                  const preset = FIT_PRESETS.find((item) => item.name === event.target.value)
+                  const preset = [...FIT_PRESETS, ...library].find((item) => item.name === event.target.value)
                   if (!preset) return
-                  setFitDraft({ ...preset, space: fitDraft.space })
+                  setFitDraft({ ...preset })
                 }}
               >
                 <option value="">Choose…</option>
@@ -1100,7 +1239,35 @@ export function App() {
                     {preset.name}
                   </option>
                 ))}
+                {library.map((preset) => (
+                  <option key={`mine-${preset.name}`} value={preset.name}>
+                    {preset.name}
+                  </option>
+                ))}
               </select>
+            </label>
+            <label>
+              Shape
+              <select
+                aria-label="Craft shape"
+                value={fitDraft.shape}
+                onChange={(event) =>
+                  setFitDraft((current) => ({ ...current, shape: event.target.value as CraftPreset['shape'] }))
+                }
+              >
+                <option value="box">Box</option>
+                <option value="rounded-box">Rounded box</option>
+                <option value="cylinder">Cylinder</option>
+              </select>
+            </label>
+            <label>
+              Color
+              <input
+                aria-label="Craft color"
+                type="color"
+                value={fitDraft.color}
+                onChange={(event) => setFitDraft((current) => ({ ...current, color: event.target.value }))}
+              />
             </label>
             {(
               [
@@ -1125,65 +1292,50 @@ export function App() {
                 />
               </label>
             ))}
-            <label>
-              Space
-              <select
-                aria-label="Fit space"
-                value={fitDraft.space}
-                onChange={(event) => setFitDraft((current) => ({ ...current, space: event.target.value }))}
-              >
-                <option value="product">Whole product</option>
-                {project.product.elements
-                  .filter((element) => element.kind === 'compartment')
-                  .map((element) => (
-                    <option key={element.id} value={element.id}>
-                      {element.name}
-                    </option>
-                  ))}
-              </select>
-            </label>
             <button
               type="button"
               onClick={() => {
                 const id = `fit-${Date.now()}`
-                commit(
-                  addFitItem(projectRef.current, {
-                    id,
-                    name: fitDraft.name.trim() || 'Custom item',
-                    lengthCm: Number(fitDraft.lengthCm),
-                    widthCm: Number(fitDraft.widthCm),
-                    heightCm: Number(fitDraft.heightCm),
-                    weightKg: Number(fitDraft.weightKg),
-                    space: fitDraft.space,
-                  }),
-                )
+                const added = addFitItem(projectRef.current, freshFitItem(fitDraft, id))
+                commit(added)
+                setSelectedId(id)
               }}
             >
-              Check item
+              Drop in
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const next = [...library.filter((item) => item.name !== fitDraft.name), { ...fitDraft }]
+                setLibrary(next)
+                void window.desktop?.saveLibrary(JSON.stringify(next))
+              }}
+            >
+              Save to library
             </button>
           </div>
           <ul className="panel-list">
             {project.fit.items.map((item) => {
-              const space = fitSpace(project, item.space)
-              const used = project.fit.items
-                .filter((other) => other.space === item.space && other.id !== item.id)
-                .reduce((sum, other) => sum + other.weightKg, 0)
-              const result = space
-                ? checkFit(item, space, project.fit, used)
-                : { verdict: 'Does not fit' as const, note: 'That compartment is gone.', freeLengthCm: 0, freeWidthCm: 0, freeHeightCm: 0, freeLiters: 0 }
+              const report = packReport(project.fit.items, innerBox(project.product.widthCm, project.product.heightCm, project.product.depthCm), project.fit).items.find(
+                (entry) => entry.id === item.id,
+              )?.report
               return (
-                <li key={item.id}>
-                  <strong>{item.name}</strong>
+                <li key={item.id} data-selected={item.id === selectedId}>
+                  <button type="button" className="item-name" onClick={() => setSelectedId(item.id)}>
+                    {item.name}
+                  </button>
                   <span>
-                    {formatCm(item.lengthCm)} × {formatCm(item.widthCm)} × {formatCm(item.heightCm)} cm · {item.weightKg.toFixed(1)} kg
+                    {formatCm(item.lengthCm)} × {formatCm(item.widthCm)} × {formatCm(item.heightCm)} cm · {itemVolumeLiters(item).toFixed(2)} L
                   </span>
-                  <span>{result.note}</span>
-                  <span>
-                    Free space {formatCm(result.freeLengthCm)} × {formatCm(result.freeWidthCm)} × {formatCm(result.freeHeightCm)} cm (
-                    {result.freeLiters.toFixed(1)} L)
-                  </span>
+                  <span>{report?.note ?? 'Fits'}</span>
+                  <button
+                    type="button"
+                    onClick={() => commit(updateFitItem(projectRef.current, item.id, { rotYDeg: item.rotYDeg + 90 }))}
+                  >
+                    Turn 90°
+                  </button>
                   <button type="button" onClick={() => commit(removeFitItem(projectRef.current, item.id))}>
-                    Remove
+                    Delete
                   </button>
                 </li>
               )
@@ -1421,6 +1573,29 @@ export function App() {
             photo={photoView}
             silhouette={silhouetteView}
             onReferenceIssue={setDecodeWarning}
+            onNativeSize={setNativeSize}
+            exportRequest={exportRequest}
+            onExportError={(message) => setError(message)}
+            onExportFiles={(files) => {
+              if (!window.desktop || files.length === 0) return
+              if (files.length === 1 && files[0]) {
+                const file = files[0]
+                const extension = file.name.split('.').pop() ?? 'bin'
+                void window.desktop
+                  .saveBytes(file.name, [{ name: extension.toUpperCase(), extensions: [extension] }], file.bytes)
+                  .then((result) => {
+                    if (!result.ok && 'error' in result) setError(result.error)
+                  })
+                return
+              }
+              void window.desktop.saveSet(files).then((result) => {
+                if (!result.ok && 'error' in result) setError(result.error)
+              })
+            }}
+            onFitChange={(id, patch) => {
+              if (!editOrigin.current) editOrigin.current = projectRef.current
+              live(updateFitItem(projectRef.current, id, patch))
+            }}
           />
           {menu ? (
             <div className="context-menu" style={{ left: menu.x, top: menu.y }} role="menu" onPointerDown={(event) => event.stopPropagation()}>
@@ -1443,6 +1618,58 @@ export function App() {
           <p className="hint">{hintFor(selected, selectedHardware, preview, insideView)}</p>
         </div>
       </div>
+      {helpOpen ? (
+        <div className="backdrop" onClick={() => setHelpOpen(false)}>
+          <div className="dialog" role="dialog" aria-labelledby="help-title" onClick={(event) => event.stopPropagation()}>
+            <h2 id="help-title">How to use</h2>
+            <ol>
+              <li>Drag the colored arrows to change width, height, and depth.</li>
+              <li>Choose an item, then click a face. Drag it, and use the yellow handles to resize.</li>
+              <li>Inside opens the bag so you can place pockets in the cavity.</li>
+              <li>Preview lets the straps sway a little. Motion on / Motion off keeps that still.</li>
+              <li>Photo and Model sit behind or instead of the box. Back to box restores the box.</li>
+              <li>Will it fit: drop an item. Green fits, red does not. Turn 90° tries another side.</li>
+              <li>File, Save keeps the project. Export writes a Russian PDF, Excel, pictures, or GLB.</li>
+            </ol>
+            <button type="button" onClick={() => setHelpOpen(false)}>
+              Close
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {closeAsk ? (
+        <div className="backdrop">
+          <div className="dialog" role="dialog" aria-labelledby="close-title">
+            <h2 id="close-title">Unsaved changes</h2>
+            <p>This project has changes that are not saved.</p>
+            <div className="inspector-actions">
+              <button
+                type="button"
+                onClick={() => {
+                  setCloseAsk(false)
+                  void save(false).then((saved) => {
+                    if (saved) void window.desktop?.confirmClose()
+                  })
+                }}
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCloseAsk(false)
+                  void window.desktop?.confirmClose()
+                }}
+              >
+                Don't save
+              </button>
+              <button type="button" onClick={() => setCloseAsk(false)}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {aboutOpen ? (
         <div className="backdrop" onClick={() => setAboutOpen(false)}>
           <div

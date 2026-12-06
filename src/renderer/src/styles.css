@@ -484,9 +484,15 @@ input {
   font-size: 18px;
 }
 
-.dialog p {
+.dialog p,
+.dialog li {
   margin: 0 0 12px;
   line-height: 1.45;
+}
+
+.dialog ol {
+  margin: 0 0 12px;
+  padding-left: 18px;
 }
 
 .dialog button {

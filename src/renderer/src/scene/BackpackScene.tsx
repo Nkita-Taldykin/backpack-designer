@@ -27,9 +27,14 @@ import {
 } from '../../../shared/project'
 import { ClosureMesh } from './closureMesh'
 import { fabricTexture } from './fabric'
+import { packReport } from '../../../shared/fit'
+import { innerBox } from '../../../shared/cavity'
 import type { VolumeReport } from '../../../shared/meshVolume'
+import type { BackSide } from '../../../shared/strapPose'
 import { ReferenceLayer, type ModelPartInfo, type PhotoView, type SilhouetteView, type SurfacePick } from './references'
-import { VolumePiece } from './volumeHardware'
+import { CaptureBridge, type ExportRequest } from './capture'
+import { FitItems } from './fitItems'
+import { SternumBand, VolumePiece } from './volumeHardware'
 
 type Axis = 'x' | 'y' | 'z'
 type HandleName = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw' | 'depth' | 'rotate'
@@ -62,6 +67,11 @@ export type SceneProps = {
   photo: PhotoView | null
   silhouette: SilhouetteView | null
   onReferenceIssue: (message: string | null) => void
+  onNativeSize: (size: { x: number; y: number; z: number } | null) => void
+  onFitChange: (id: string, patch: Partial<ProjectFile['fit']['items'][number]>) => void
+  exportRequest: ExportRequest
+  onExportFiles: (files: { name: string; bytes: Uint8Array }[]) => void
+  onExportError: (message: string) => void
 }
 
 const AXIS: Record<Axis, Vector3> = {
@@ -835,9 +845,15 @@ function ProductFaces({
   | 'onSelectPart'
   | 'onPartChange'
   | 'onSurface'
+  | 'onNativeSize'
+  | 'onFitChange'
+  | 'exportRequest'
+  | 'onExportFiles'
+  | 'onExportError'
 >) {
   const { widthCm, heightCm, depthCm } = project.product
-  const specs = faceSpecs(widthCm, heightCm, depthCm)
+  const wall = productBody ? 0.6 : 0
+  const specs = faceSpecs(Math.max(2, widthCm - wall * 2), Math.max(2, heightCm - wall * 2), Math.max(2, depthCm - wall * 2))
   const [hoveredId, setHoveredId] = useState<string | null>(null)
   const weave = fabricTexture('weave')
 
@@ -860,13 +876,23 @@ function ProductFaces({
       {specs.map((face) => {
         const cutaway = insideView && CUTAWAY.has(face.id)
         const radius = Math.max(0.2, Math.min(1.05, face.width / 6, face.height / 6))
+        const catchWall = !insideView || placeKind !== null
         return (
           <group key={face.id} position={face.position} rotation={face.rotation}>
-            {productBody ? null : cutaway ? (
-              <mesh visible={false} onPointerDown={onFaceDown(face)}>
-                <boxGeometry args={[face.width, face.height, 0.4]} />
-                <meshStandardMaterial />
-              </mesh>
+            {productBody ? (
+              insideView ? (
+                <mesh visible={false} raycast={catchWall ? undefined : () => null} onPointerDown={catchWall ? onFaceDown(face) : undefined}>
+                  <planeGeometry args={[face.width, face.height]} />
+                  <meshBasicMaterial />
+                </mesh>
+              ) : null
+            ) : cutaway ? (
+              catchWall ? (
+                <mesh visible={false} onPointerDown={onFaceDown(face)}>
+                  <planeGeometry args={[face.width, face.height]} />
+                  <meshBasicMaterial />
+                </mesh>
+              ) : null
             ) : (
               <RoundedBox
                 args={[face.width, face.height, 0.7]}
@@ -874,7 +900,8 @@ function ProductFaces({
                 smoothness={3}
                 castShadow={!insideView}
                 receiveShadow
-                onPointerDown={onFaceDown(face)}
+                raycast={catchWall ? undefined : () => null}
+                onPointerDown={catchWall ? onFaceDown(face) : undefined}
               >
                 <meshStandardMaterial
                   color="#c4b49a"
@@ -889,7 +916,8 @@ function ProductFaces({
             {productBody || cutaway ? null : <Stitches width={face.width} height={face.height} z={0.4} />}
             {project.product.elements
               .filter((element) => element.panelId === face.panelId && !(productBody && element.surface))
-              .filter((element) => (insideView ? element.placement === 'inside' || !cutaway : element.placement === 'outside'))
+              .filter((element) => (insideView ? element.placement === 'inside' : element.placement === 'outside'))
+              .filter((element) => (productBody ? element.placement === 'inside' : true))
               .map((element) => (
                 <ElementMesh
                   key={element.id}
@@ -960,6 +988,8 @@ function BackpackModel({
   photo,
   silhouette,
   onReferenceIssue,
+  onNativeSize,
+  onFitChange,
 }: Omit<SceneProps, 'theme'>) {
   const [dragging, setDragging] = useState(false)
   const [hoveredHardware, setHoveredHardware] = useState<string | null>(null)
@@ -969,6 +999,13 @@ function BackpackModel({
     onDragChange(value)
   }
   const hardware = panels.filter((panel) => panel.kind === 'strap' || panel.kind === 'handle')
+  const backSide: BackSide = project.references.silhouette?.backSide ?? 'back'
+  const leftCurve = useRef<Vector3[]>([])
+  const rightCurve = useRef<Vector3[]>([])
+  const sternum = panels.find((panel) => panel.id === 'strap-sternum')
+  const cavity = innerBox(widthCm, heightCm, depthCm)
+  const fit = packReport(project.fit.items, cavity, project.fit)
+  const fitReports = new Map(fit.items.map((item) => [item.id, item.report]))
 
   return (
     <>
@@ -978,8 +1015,8 @@ function BackpackModel({
         position={[46, 92, 38]}
         intensity={1.35}
         castShadow
-        shadow-mapSize-width={1024}
-        shadow-mapSize-height={1024}
+        shadow-mapSize-width={512}
+        shadow-mapSize-height={512}
         shadow-bias={-0.0006}
         shadow-camera-near={1}
         shadow-camera-far={280}
@@ -1012,10 +1049,13 @@ function BackpackModel({
           onIssue={onReferenceIssue}
           onPhotoChange={onPhotoChange}
           onDragChange={drag}
-          placing={placeKind !== null}
+          placing={placeKind !== null && !insideView}
+          insideView={insideView}
+          backSide={backSide}
           selectedPartId={selectedId}
           onParts={onParts}
           onVolume={onVolume}
+          onNativeSize={onNativeSize}
           onPick={onPick}
           onSelectPart={onSelectPart}
           onPartChange={onPartChange}
@@ -1065,7 +1105,9 @@ function BackpackModel({
               })
           : null}
         <FlapLid project={project} hidden={insideView || productBody} />
-        {hardware.map((panel) => (
+        {hardware
+          .filter((panel) => panel.id !== 'strap-sternum' && !(productBody && (panel.kind === 'handle' || panel.kind === 'strap')))
+          .map((panel) => (
           <VolumePiece
             key={panel.id}
             panel={panel}
@@ -1074,15 +1116,41 @@ function BackpackModel({
             depthCm={depthCm}
             preview={preview}
             animate={animate}
-            color={panel.id === 'strap-sternum' ? '#3e342c' : panel.kind === 'handle' ? '#c47a3a' : '#5c5146'}
+            backSide={backSide}
+            color={panel.kind === 'handle' ? '#c47a3a' : '#5c5146'}
             selected={panel.id === selectedId}
             hovered={panel.id === hoveredHardware}
             onSelect={onSelect}
             onHover={setHoveredHardware}
             onChange={onHardware}
             onDragChange={drag}
+            onCurve={(id, points) => {
+              if (id === 'strap-right') rightCurve.current = points
+              else if (id === 'strap-left' || id === 'strap-shoulder') leftCurve.current = points
+            }}
           />
         ))}
+        {sternum && !productBody ? (
+          <SternumBand
+            left={leftCurve}
+            right={rightCurve}
+            mountHeightCm={sternum.mountHeightCm ?? 18}
+            selected={selectedId === 'strap-sternum'}
+            preview={preview}
+            onSelect={onSelect}
+            onChange={(patch) => onHardware('strap-sternum', patch)}
+            onDragChange={drag}
+          />
+        ) : null}
+        <FitItems
+          items={project.fit.items}
+          reports={fitReports}
+          selectedId={selectedId}
+          preview={preview}
+          onSelect={onSelect}
+          onChange={onFitChange}
+          onDragChange={drag}
+        />
         <AxisHandle
           axis="x"
           label="Width"
@@ -1127,12 +1195,14 @@ export function BackpackScene(props: SceneProps) {
   return (
     <Canvas
       shadows
-      dpr={[1, 1.5]}
+      frameloop={props.preview && props.animate ? 'always' : 'demand'}
+      dpr={[1, 1.25]}
       camera={{ position: [90, 70, 120], fov: 35, near: 0.1, far: 2000 }}
       onContextMenu={(event) => event.preventDefault()}
     >
       <color attach="background" args={[background]} />
       <BackpackModel {...props} />
+      <CaptureBridge request={props.exportRequest} onFiles={props.onExportFiles} onError={props.onExportError} />
       <gridHelper args={[240, 24, grid, grid]} />
     </Canvas>
   )

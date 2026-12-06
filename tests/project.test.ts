@@ -3,6 +3,8 @@ import { describe, it } from 'node:test'
 import { historyFrom, historyPush, historyRedo, historyUndo } from '../src/shared/history.ts'
 import {
   addElement,
+  addFitItem,
+  backToBox,
   buildPanels,
   duplicateElement,
   hardwareStations,
@@ -22,6 +24,7 @@ import {
   updatePanelShape,
   updatePhoto,
   updateSilhouette,
+  adoptModel,
   volumeLiters,
   withPhoto,
   withSilhouette,
@@ -30,7 +33,9 @@ import {
   type PointCm,
 } from '../src/shared/project.ts'
 import { gltfSiblingNames } from '../src/shared/gltfFolder.ts'
-import { checkFit, defaultFit } from '../src/shared/fit.ts'
+import { checkFit, defaultFit, freshFitItem, FIT_PRESETS, packReport } from '../src/shared/fit.ts'
+import { innerBox } from '../src/shared/cavity.ts'
+import { shoulderLoop } from '../src/shared/strapPose.ts'
 import { estimateMaterials } from '../src/shared/materials.ts'
 import { measureModelVolume, shellVolumeLiters, type TriangleCm } from '../src/shared/meshVolume.ts'
 
@@ -563,7 +568,7 @@ describe('project file', () => {
     assert.equal(loaded.references.photo?.opacity, 0.5)
     assert.equal(loaded.references.photo?.yCm, 0)
     assert.equal(loaded.references.photo?.rotationDeg, 0)
-    assert.ok((loaded.references.photo?.xCm ?? 0) < 0)
+    assert.ok((loaded.references.photo?.zCm ?? 0) < 0)
     assert.equal(loaded.references.silhouette?.format, 'glb')
     assert.equal(loaded.references.silhouette?.scale, 1.25)
     assert.deepEqual(loaded.product.panels, start.product.panels)
@@ -629,6 +634,8 @@ describe('project file', () => {
       },
     })
     assert.equal(older.references.silhouette?.role, 'trace')
+    assert.equal(older.references.silhouette?.backSide, 'back')
+    assert.equal(older.references.silhouette?.boxBefore, null)
     assert.deepEqual(older.references.silhouette?.parts, [])
     const pocket = addElement(createTemplate('backpack'), { kind: 'patch-pocket', panelId: 'front', xCm: 4, yCm: 4 })
     assert.equal(pocket.ok, true)
@@ -668,6 +675,48 @@ describe('project file', () => {
     assert.equal(laptop.verdict, 'Fits freely')
     const huge = checkFit({ lengthCm: 90, widthCm: 90, heightCm: 90, weightKg: 1 }, space, loaded.fit, 0)
     assert.equal(huge.verdict, 'Does not fit')
+    assert.match(huge.note, /too long/)
+    const oldFit = migrateProject({
+      schemaVersion: 9,
+      product: createTemplate('backpack'),
+      references: { photo: null, silhouette: null },
+      fit: {
+        freeRatio: 0.85,
+        tightRatio: 1,
+        zipRatio: 1.08,
+        maxWeightKg: 12,
+        items: [{ id: 'fit-old', name: 'Book', lengthCm: 20, widthCm: 15, heightCm: 2, weightKg: 0.4, space: 'product' }],
+      },
+    })
+    assert.equal(oldFit.fit.items[0]?.shape, 'box')
+    assert.equal(oldFit.fit.items[0]?.placed, false)
+    const dropped = addFitItem(createDefaultProject(), freshFitItem(FIT_PRESETS[0], 'fit-laptop'))
+    const report = packReport(dropped.fit.items, innerBox(30, 45, 18), dropped.fit)
+    assert.match(report.items[0]?.report.note ?? '', /turn it/)
+    const loop = shoulderLoop({
+      which: 'left',
+      back: 'back',
+      widthCm: 30,
+      heightCm: 45,
+      depthCm: 18,
+      lengthCm: 70,
+      widthTopCm: 6,
+      widthBottomCm: 3.5,
+      curvature: 0.65,
+      paddingCm: 0.8,
+    })
+    const top = loop.points[0]
+    const mid = loop.points[Math.floor(loop.points.length / 2)]
+    const bottom = loop.points[loop.points.length - 1]
+    assert.ok(top && mid && bottom)
+    assert.ok(top.y > bottom.y)
+    assert.ok(mid.z < top.z)
+    assert.ok(loop.widths[0] > (loop.widths[loop.widths.length - 1] ?? 0))
+    const used = adoptModel(withSilhouette(createDefaultProject(), makeSilhouetteReference('C:\\models\\pack.glb', 'glb')))
+    assert.equal(used.references.silhouette?.boxBefore?.widthCm, 30)
+    const restored = backToBox({ ...used, product: resizeProduct(used.product, { widthCm: 40 }) })
+    assert.equal(restored.product.widthCm, 30)
+    assert.equal(restored.references.silhouette?.role, 'trace')
     const heavy = checkFit({ lengthCm: 10, widthCm: 10, heightCm: 10, weightKg: 20 }, space, loaded.fit, 0)
     assert.equal(heavy.verdict, 'Overloaded')
     const estimate = estimateMaterials(loaded.product.panels, [])

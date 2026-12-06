@@ -21,6 +21,7 @@ import { OBJLoader } from 'three/addons/loaders/OBJLoader.js'
 import { STLLoader } from 'three/addons/loaders/STLLoader.js'
 import { measureModelVolume, type TriangleCm, type VolumeReport } from '../../../shared/meshVolume'
 import type { MeshPartEdit, PhotoPatch, SilhouetteFormat } from '../../../shared/project'
+import { backFrame, type BackSide } from '../../../shared/strapPose'
 
 type Resource = { name: string; bytes: Uint8Array }
 
@@ -67,9 +68,12 @@ type ReferenceProps = {
   onPhotoChange: (patch: PhotoPatch) => void
   onDragChange: (dragging: boolean) => void
   placing: boolean
+  insideView: boolean
+  backSide: BackSide
   selectedPartId: string | null
   onParts: (parts: ModelPartInfo[]) => void
   onVolume: (report: VolumeReport | null) => void
+  onNativeSize: (size: { x: number; y: number; z: number } | null) => void
   onPick: (pick: SurfacePick) => void
   onSelectPart: (id: string | null) => void
   onPartChange: (id: string, patch: Partial<MeshPartEdit>) => void
@@ -192,28 +196,33 @@ function PhotoPlane({
 
   useEffect(() => {
     let cancelled = false
-    const url = URL.createObjectURL(new Blob([copyBuffer(photo.bytes)], { type: photoMime(photo.name) }))
-    const image = new Image()
-    image.onload = () => {
-      if (cancelled) return
-      if (image.naturalWidth < 1 || image.naturalHeight < 1) {
-        onIssueRef.current('This photo could not be read.')
-        return
-      }
-      const texture = new Texture(image)
-      texture.colorSpace = SRGBColorSpace
-      texture.needsUpdate = true
-      setAspect(image.naturalHeight / image.naturalWidth)
-      setMap(texture)
-      onIssueRef.current(null)
-    }
-    image.onerror = () => {
-      if (!cancelled) onIssueRef.current('This photo could not be read.')
-    }
-    image.src = url
+    let bitmap: ImageBitmap | null = null
+    const blob = new Blob([copyBuffer(photo.bytes)], { type: photoMime(photo.name) })
+    void createImageBitmap(blob)
+      .then((image) => {
+        if (cancelled) {
+          image.close()
+          return
+        }
+        if (image.width < 1 || image.height < 1) {
+          image.close()
+          onIssueRef.current('This photo could not be read. Use a PNG or JPG file.')
+          return
+        }
+        bitmap = image
+        const texture = new Texture(image)
+        texture.colorSpace = SRGBColorSpace
+        texture.needsUpdate = true
+        setAspect(image.height / image.width)
+        setMap(texture)
+        onIssueRef.current(null)
+      })
+      .catch(() => {
+        if (!cancelled) onIssueRef.current('This photo could not be read. Use a PNG or JPG file.')
+      })
     return () => {
       cancelled = true
-      URL.revokeObjectURL(url)
+      bitmap?.close()
       setMap((current) => {
         current?.dispose()
         return null
@@ -332,9 +341,12 @@ function SilhouetteModel({
   depthCm,
   onIssue,
   placing,
+  insideView,
+  backSide,
   selectedPartId,
   onParts,
   onVolume,
+  onNativeSize,
   onPick,
   onSelectPart,
   onPartChange,
@@ -346,9 +358,12 @@ function SilhouetteModel({
   depthCm: number
   onIssue: (message: string | null) => void
   placing: boolean
+  insideView: boolean
+  backSide: BackSide
   selectedPartId: string | null
   onParts: (parts: ModelPartInfo[]) => void
   onVolume: (report: VolumeReport | null) => void
+  onNativeSize: (size: { x: number; y: number; z: number } | null) => void
   onPick: (pick: SurfacePick) => void
   onSelectPart: (id: string | null) => void
   onPartChange: (id: string, patch: Partial<MeshPartEdit>) => void
@@ -360,17 +375,23 @@ function SilhouetteModel({
   const onIssueRef = useRef(onIssue)
   const onPartsRef = useRef(onParts)
   const onVolumeRef = useRef(onVolume)
+  const onNativeRef = useRef(onNativeSize)
   const onPickRef = useRef(onPick)
   const onSelectRef = useRef(onSelectPart)
   const onPartRef = useRef(onPartChange)
   onIssueRef.current = onIssue
   onPartsRef.current = onParts
   onVolumeRef.current = onVolume
+  onNativeRef.current = onNativeSize
   onPickRef.current = onPick
   onSelectRef.current = onSelectPart
   onPartRef.current = onPartChange
   const { camera, gl } = useThree()
+  const clipPlane = useRef(new Plane())
   const product = model.role === 'product'
+  useEffect(() => {
+    gl.localClippingEnabled = true
+  }, [gl])
   const drag = useRef<'move' | 'scale' | null>(null)
   const plane = useRef(new Plane())
   const raycaster = useRef(new Raycaster())
@@ -418,6 +439,7 @@ function SilhouetteModel({
         root = next
         setLoaded({ root: next, size, center: box.getCenter(new Vector3()) })
         onPartsRef.current(listed)
+        onNativeRef.current({ x: size.x, y: size.y, z: size.z })
         onIssueRef.current(null)
       })
       .catch(() => {
@@ -427,8 +449,12 @@ function SilhouetteModel({
       cancelled = true
       onPartsRef.current([])
       onVolumeRef.current(null)
+      onNativeRef.current(null)
       if (root) {
         root.traverse((node) => {
+          if (node instanceof Mesh && node.userData.clipMaterial instanceof MeshStandardMaterial) {
+            node.userData.clipMaterial.dispose()
+          }
           if (node instanceof Mesh && node.userData.ownMaterial) node.material = node.userData.ownMaterial as Material
         })
         disposeObject(root)
@@ -457,6 +483,10 @@ function SilhouetteModel({
       })
     }
     ghost.current.opacity = model.opacity
+    const frame = backFrame(backSide)
+    const clipNormal = new Vector3(frame.normal.x, frame.normal.y, frame.normal.z)
+    const clipCenter = new Vector3(0, heightCm / 2, 0).addScaledVector(clipNormal, -Math.min(widthCm, depthCm) * 0.12)
+    clipPlane.current.setFromNormalAndCoplanarPoint(clipNormal, clipCenter)
     let selected: Mesh | null = null
     loaded.root.traverse((node) => {
       if (!(node instanceof Mesh)) return
@@ -472,7 +502,25 @@ function SilhouetteModel({
         node.scale.copy(baseScale)
         return
       }
-      node.material = (node.userData.ownMaterial as Material | undefined) ?? node.material
+      if (insideView) {
+        let clip = node.userData.clipMaterial
+        if (!(clip instanceof MeshStandardMaterial)) {
+          clip = new MeshStandardMaterial({
+            color: '#c4b49a',
+            transparent: true,
+            opacity: 0.28,
+            side: DoubleSide,
+            roughness: 0.82,
+            depthWrite: false,
+            clippingPlanes: [clipPlane.current],
+          })
+          node.userData.clipMaterial = clip
+        }
+        clip.clippingPlanes = [clipPlane.current]
+        node.material = clip
+      } else {
+        node.material = (node.userData.ownMaterial as Material | undefined) ?? node.material
+      }
       node.raycast = Mesh.prototype.raycast
       node.visible = !(edit?.hidden || edit?.deleted)
       node.position.copy(basePosition).add(new Vector3((edit?.xCm ?? 0) / fitX, (edit?.yCm ?? 0) / fitY, (edit?.zCm ?? 0) / fitZ))
@@ -487,7 +535,7 @@ function SilhouetteModel({
     } else setHandleAt(null)
     if (product) onVolumeRef.current(measureModelVolume(collectTriangles(loaded.root, heightCm / 2), widthCm, heightCm, depthCm))
     else onVolumeRef.current(null)
-  }, [depthCm, heightCm, loaded, model.opacity, model.parts, model.role, product, selectedPartId, widthCm])
+  }, [backSide, depthCm, heightCm, insideView, loaded, model.opacity, model.parts, model.role, product, selectedPartId, widthCm])
 
   useEffect(() => {
     const element = gl.domElement
@@ -594,9 +642,12 @@ export function ReferenceLayer({
   onPhotoChange,
   onDragChange,
   placing,
+  insideView,
+  backSide,
   selectedPartId,
   onParts,
   onVolume,
+  onNativeSize,
   onPick,
   onSelectPart,
   onPartChange,
@@ -633,9 +684,12 @@ export function ReferenceLayer({
           depthCm={depthCm}
           onIssue={setModelIssue}
           placing={placing}
+          insideView={insideView}
+          backSide={backSide}
           selectedPartId={selectedPartId}
           onParts={onParts}
           onVolume={onVolume}
+          onNativeSize={onNativeSize}
           onPick={onPick}
           onSelectPart={onSelectPart}
           onPartChange={onPartChange}
